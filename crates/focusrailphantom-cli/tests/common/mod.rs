@@ -242,6 +242,28 @@ pub fn text(path: &Path) -> &str {
     path.to_str().expect("a UTF-8 path")
 }
 
+/// An absolute path as a `file:` address, with a Windows drive letter too.
+pub fn file_url(path: &Path) -> String {
+    let path = text(path).replace('\\', "/");
+    format!("file:///{}", path.trim_start_matches('/'))
+}
+
+/// Width and height of a photo, asserted to be a 16-bit RGB PNG.
+#[track_caller]
+pub fn png_size(path: &Path) -> (u32, u32) {
+    let file = File::open(path).expect("open the photo");
+    let reader = png::Decoder::new(BufReader::new(file))
+        .read_info()
+        .expect("a PNG");
+    let info = reader.info();
+    assert_eq!(
+        (info.color_type, info.bit_depth),
+        (png::ColorType::Rgb, png::BitDepth::Sixteen),
+        "{path:?}"
+    );
+    (info.width, info.height)
+}
+
 /// Runs a stack of `scene` into `out`, with `flags` as one string of arguments.
 pub fn stack(scene: &Path, out: &Path, flags: &str) -> Output {
     let mut args = vec!["--scene", text(scene), "--out", text(out)];

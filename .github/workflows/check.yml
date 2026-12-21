@@ -1,0 +1,30 @@
+name: check
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    env:
+      # `python3` on a Windows runner can be the Store's placeholder.
+      PYTHON: ${{ matrix.os == 'windows-2022' && 'python' || 'python3' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: tools/check-all.sh
+        shell: bash

@@ -4,6 +4,7 @@
 
 mod interface;
 mod run;
+mod scene;
 mod session;
 
 use std::fmt::Write;
@@ -52,7 +53,8 @@ enum Command {
 /// The simulated devices and the state they start in.
 #[derive(Debug, clap::Args)]
 struct DeviceArgs {
-    /// Scene: a shipped name or a folder
+    /// Scene: a folder or a shipped name; a shipped scene that is missing is
+    /// downloaded beside the program
     #[arg(long, value_name = "NAME|DIR", default_value = Scene::names()[0])]
     scene: String,
     /// Rail profile: a shipped name or a file
@@ -172,7 +174,7 @@ fn prepare_device(args: DeviceArgs) -> Result<Device, String> {
     let scene = if is_path(&args.scene) {
         Scene::load(Path::new(&args.scene)).map_err(|e| format!("{}: {e}", args.scene))
     } else {
-        Scene::shipped(&args.scene).map_err(|e| e.to_string())
+        scene::shipped(&args.scene)
     }
     .map_err(|e| format!("--scene: {e}"))?;
     let rail = if is_path(&args.rail) {
