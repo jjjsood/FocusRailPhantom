@@ -627,3 +627,33 @@ fn status_reports_without_changing_the_camera() {
     assert_eq!(camera.fire(), not_ready(ms(12_651), Wait::Asleep));
     expect(Some((ms(12_651), Wait::Asleep)), false, 965.7, 8, 0);
 }
+
+#[test]
+fn battery_and_card_are_set_on_a_running_camera() {
+    let (camera, clock) = camera(params());
+    camera.fire().expect("a new camera is ready");
+    // The shot in the buffer stays taken: no space is left, none is freed.
+    camera.set_card_free(0);
+    assert_eq!(camera.fire(), refused(Refusal::CardFull));
+    let status = camera.status();
+    assert_eq!((status.card_free, status.buffered), (0, 1));
+    camera.set_card_free(2);
+    assert_eq!(camera.status().card_free, 2);
+
+    camera.set_battery(0.0);
+    assert_eq!(camera.fire(), refused(Refusal::BatteryEmpty));
+    camera.set_battery(40.0);
+    assert_eq!(camera.battery(), 40.0);
+    clock.advance(ms(3_000));
+    assert!(camera.fire().is_ok());
+    assert_eq!(camera.status().card_free, 1);
+
+    // The one-shot fault is gone with the fire that reports it.
+    clock.advance(ms(3_000));
+    assert!(!camera.has_fault(CameraFault::Misfire));
+    camera.set_fault(CameraFault::Misfire);
+    assert!(camera.has_fault(CameraFault::Misfire));
+    assert!(!camera.has_fault(CameraFault::NoAnswer));
+    assert_eq!(camera.fire(), Err(FireError::Misfire));
+    assert!(!camera.has_fault(CameraFault::Misfire));
+}

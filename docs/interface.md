@@ -10,7 +10,8 @@ It takes the device flags of a stack run (`--scene`, `--rail`, `--camera`,
 is 1 when it cannot listen and 2 on bad input.
 
 The terminal shows the bound address first, then one line per request: its type
-and `ok` or the error code, with `-` for a line that names no type.
+and `ok` or the error code, with `-` for a line that names no type. Events can
+also be typed there: see [Events](#events).
 
 ## Framing
 
@@ -49,10 +50,30 @@ a `reset`.
 | `photo` | `shot` | Returns the photo of that shot. | `shot`, `png` |
 | `camera` | | Reads the camera without waking it. | `ready`, `reason`, `ready_at_s`, `now_s`, `asleep`, `battery_percent`, `card_free`, `buffered`, `shots` |
 | `reset` | | Puts rail and camera back into their start state, with no shots. | |
+| `state` | | Reads what the events change. Never refused. | `powered`, `position_nm`, `carriage_nm`, `end_stop`, `battery_empty`, `card_full`, `faults` |
+| `end_stop_low` | | Drives into the low end stop; replies when there. | `side`, `position_nm` |
+| `end_stop_high` | | Drives into the high end stop; replies when there. | `side`, `position_nm` |
+| `empty_battery` | | Empties the battery. | |
+| `fill_card` | | Leaves no free space on the card. | |
+| `power_off` | | Cuts the rail's power. | |
+| `power_on` | | Restores the rail's power. | |
+| `set_refuse_move` | | Makes the rail refuse the next move. | |
+| `clear_refuse_move` | | Takes that back. | |
+| `set_misfire` | | Makes the next shot's trigger fail. | |
+| `clear_misfire` | | Takes that back. | |
+| `set_no_answer` | | Makes rail and camera stop answering. | |
+| `clear_no_answer` | | Makes them answer again. | |
+| `set_stuck_axis` | | Makes every move report success without moving. | |
+| `clear_stuck_axis` | | Frees the axis. | |
 
 - `position_nm` is the position the rail has counted to, `null` while unknown;
   `home` and `move_to` carry it in an error reply too. `carriage_nm` is where
   the carriage really is, which trails the motor by the backlash.
+- `position` is refused `no_answer` or `powered_off`, and `camera` `no_answer`,
+  like the commands of that device. `state` answers in either case.
+- In `state`, `end_stop` is `low`, `high` or `null`, `powered` is the rail's
+  power, and `faults` lists the faults that are set: `refuse_move`, `misfire`,
+  `no_answer` and `stuck_axis`.
 - `shot` counts from 1. `offset_nm` is the camera's position from the scene's
   reference position, `shake_nm` how far it swings during the exposure.
 - `ready` is `false` while a `fire` would have to wait; `reason` and
@@ -64,6 +85,37 @@ a `reset`.
 - In an `end_stop` reply at the high end stop, the counted `position_nm` can lie
   past the stop by the rail's backlash, while the carriage is at the stop.
 
+## Events
+
+Each event is a request, and the same name is a word to type on the program's
+standard input, one per line, while a client is connected or not. The program
+prints the word and `ok` or the error code, as for a request. A blank line is
+skipped, another word prints the list of words and changes nothing, and the end
+of the input leaves the program serving. In a shell with job control, a program
+started in the background is suspended when it reads the terminal; give it
+`</dev/null` there.
+
+The two end stop events are moves: they are refused `moving` while another move
+runs, `stop` ends them, and like any move they can be refused by a fault or a
+missing power.
+
+| Request and word | A client then meets | Until |
+|---|---|---|
+| `end_stop_low` | `end_stop` with `side` `low` on a `move_to` further out; `not_homed` if the position is unknown. | A move inwards. |
+| `end_stop_high` | `end_stop` with `side` `high` on a `move_to` further out; `not_homed` if the position is unknown. | A move inwards, or `home`. |
+| `empty_battery` | `battery_empty` on every `fire`. | `reset`. |
+| `fill_card` | `card_full` on every `fire`; `buffered` shots are still written. | `reset`. |
+| `power_off` | `powered_off` on `move_to`, `home`, `position` and another `power_off`; a running move ends with it. The camera keeps answering. | `power_on`, or `reset`. |
+| `power_on` | After a power cut, `position_nm` is `null` and `move_to` is refused `not_homed`. | `home`, or `reset`. |
+| `set_refuse_move` | `move_refused` on the next move. | That move, `clear_refuse_move` or `reset`. |
+| `clear_refuse_move` | The next move runs. | |
+| `set_misfire` | `misfire` on the next `fire` that would take a shot. | That `fire`, `clear_misfire` or `reset`. |
+| `clear_misfire` | The next `fire` takes its shot. | |
+| `set_no_answer` | `no_answer` on `move_to`, `home`, `stop`, `position`, `fire` and `camera`; the connection stays open. A move under way runs to its end. | `clear_no_answer` or `reset`; the power switch does not clear it. |
+| `clear_no_answer` | Rail and camera answer again. | |
+| `set_stuck_axis` | `ok` on every move, with the rail where it was. | `clear_stuck_axis` or `reset`. |
+| `clear_stuck_axis` | Moves run again. | |
+
 ## Codes
 
 | Code | Meaning | Further fields |
@@ -72,7 +124,7 @@ a `reset`.
 | `unknown_request` | No request has this `type`. | |
 | `bad_field` | A field is missing, of the wrong type or out of range. | `field` |
 | `busy` | Another client is connected. | |
-| `powered_off` | The rail has no power. | `position_nm` |
+| `powered_off` | The rail has no power. | `position_nm` on a move |
 | `not_homed` | The position is unknown until `home`. | `position_nm` |
 | `moving` | A move is running, which refuses another move and a `reset`. | `position_nm` on a move |
 | `stopped` | The move was stopped on its way. | `position_nm` |

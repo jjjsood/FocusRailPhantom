@@ -142,8 +142,9 @@ fn after_help() -> String {
 /// The same for `serve`, shown below its flags.
 fn serve_help() -> String {
     format!(
-        "{}\n\nExit codes:\n  1  cannot listen on the port\n  2  bad input, refused before listening",
-        shipped()
+        "{}\nTyped words: {}\n\nExit codes:\n  1  cannot listen on the port\n  2  bad input, refused before listening",
+        shipped(),
+        interface::event_words()
     )
 }
 

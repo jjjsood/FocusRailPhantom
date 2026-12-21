@@ -2,11 +2,12 @@
 //! The interface on a loopback port: one JSON object per line, described in
 //! `docs/interface.md`.
 
+use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::thread::{self, Scope};
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
@@ -15,7 +16,7 @@ use focusrailphantom::rail::{RailError, Side};
 use serde_json::{Map, Value, json};
 
 use crate::run::Device;
-use crate::session::{Moved, Refusal, Session, Travel};
+use crate::session::{Event, Fault, Moved, Refusal, Session, Travel};
 
 /// The version of the interface, named by the greeting.
 const VERSION: u32 = 1;
@@ -24,9 +25,63 @@ const VERSION: u32 = 1;
 const MAX_LINE: usize = 64 * 1024;
 
 /// Every request type.
-const REQUESTS: [&str; 8] = [
-    "home", "move_to", "stop", "position", "fire", "photo", "camera", "reset",
+const REQUESTS: [&str; 23] = [
+    "home",
+    "move_to",
+    "stop",
+    "position",
+    "fire",
+    "photo",
+    "camera",
+    "reset",
+    "state",
+    "end_stop_low",
+    "end_stop_high",
+    "empty_battery",
+    "fill_card",
+    "power_off",
+    "power_on",
+    "set_refuse_move",
+    "clear_refuse_move",
+    "set_misfire",
+    "clear_misfire",
+    "set_no_answer",
+    "clear_no_answer",
+    "set_stuck_axis",
+    "clear_stuck_axis",
 ];
+
+/// Every event, under the name it has both as a request and as a typed word.
+const EVENTS: [(&str, Event); 14] = [
+    ("end_stop_low", Event::EndStop(Side::Low)),
+    ("end_stop_high", Event::EndStop(Side::High)),
+    ("empty_battery", Event::EmptyBattery),
+    ("fill_card", Event::FillCard),
+    ("power_off", Event::PowerOff),
+    ("power_on", Event::PowerOn),
+    ("set_refuse_move", Event::Set(Fault::RefuseMove)),
+    ("clear_refuse_move", Event::Clear(Fault::RefuseMove)),
+    ("set_misfire", Event::Set(Fault::Misfire)),
+    ("clear_misfire", Event::Clear(Fault::Misfire)),
+    ("set_no_answer", Event::Set(Fault::NoAnswer)),
+    ("clear_no_answer", Event::Clear(Fault::NoAnswer)),
+    ("set_stuck_axis", Event::Set(Fault::StuckAxis)),
+    ("clear_stuck_axis", Event::Clear(Fault::StuckAxis)),
+];
+
+/// The words that can be typed, in one line.
+pub(crate) fn event_words() -> String {
+    EVENTS.map(|(name, _)| name).join(", ")
+}
+
+/// What the event called `name` asks for.
+fn event(name: &str) -> Option<Request> {
+    let &(_, event) = EVENTS.iter().find(|&&(n, _)| n == name)?;
+    Some(match event {
+        Event::EndStop(side) => Request::Move(Target::EndStop(side)),
+        event => Request::Call(Call::Event(event)),
+    })
+}
 
 /// Every error code.
 const CODES: [&str; 17] = [
@@ -82,9 +137,16 @@ fn wait_name(wait: Wait) -> &'static str {
 }
 
 enum Request {
-    /// A move to a position, or home.
-    Move(Option<i64>),
+    Move(Target),
     Call(Call),
+}
+
+/// Where a move goes.
+#[derive(Clone, Copy)]
+enum Target {
+    Home,
+    Position(i64),
+    EndStop(Side),
 }
 
 /// A request that waits for no move.
@@ -95,6 +157,9 @@ enum Call {
     Photo(u64),
     Camera,
     Reset,
+    State,
+    /// An event that waits for no move.
+    Event(Event),
 }
 
 /// A reply without its identifier.
@@ -174,11 +239,11 @@ fn request(message: &Map<String, Value>) -> Result<Request, Answer> {
     let name = |v: &Value| v.as_str().map(str::to_owned);
     let kind = field(message, "type", name, "a request type")?;
     let request = match kind.as_str() {
-        "home" => Request::Move(None),
+        "home" => Request::Move(Target::Home),
         "move_to" => {
             let expected = "a whole number of nanometres";
             let target = field(message, "position_nm", Value::as_i64, expected)?;
-            Request::Move(Some(target))
+            Request::Move(Target::Position(target))
         }
         "stop" => Request::Call(Call::Stop),
         "position" => Request::Call(Call::Position),
@@ -189,10 +254,11 @@ fn request(message: &Map<String, Value>) -> Result<Request, Answer> {
         }
         "camera" => Request::Call(Call::Camera),
         "reset" => Request::Call(Call::Reset),
-        _ => {
+        "state" => Request::Call(Call::State),
+        name => event(name).ok_or_else(|| {
             let detail = format!("no request is called {kind:?}");
-            return Err(Answer::error("unknown_request", detail, json!({})));
-        }
+            Answer::error("unknown_request", detail, json!({}))
+        })?,
     };
     debug_assert!(REQUESTS.contains(&kind.as_str()), "every request is listed");
     Ok(request)
@@ -212,16 +278,17 @@ fn field<T>(
     read(value).ok_or_else(|| bad(format!("`{name}` needs {expected}, not {value}")))
 }
 
+fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::Low => "low",
+        Side::High => "high",
+    }
+}
+
 /// The reply to a refusal, with `fields` and those the refusal brings.
 fn refused(session: &Session, refusal: &Refusal, mut fields: Value) -> Answer {
     match refusal {
-        Refusal::Rail(RailError::EndStop(side)) => {
-            fields["side"] = match side {
-                Side::Low => "low",
-                Side::High => "high",
-            }
-            .into();
-        }
+        Refusal::Rail(RailError::EndStop(side)) => fields["side"] = side_name(*side).into(),
         Refusal::Fire(FireError::NotReady { until, reason }) => {
             fields["reason"] = wait_name(*reason).into();
             fields["ready_at_s"] = until.as_secs_f64().into();
@@ -233,21 +300,27 @@ fn refused(session: &Session, refusal: &Refusal, mut fields: Value) -> Answer {
 }
 
 /// Runs the move the rail was claimed for.
-fn travel(session: &Session, claim: Result<Travel<'_>, RailError>, target: Option<i64>) -> Answer {
+fn travel(session: &Session, claim: Result<Travel<'_>, RailError>, target: Target) -> Answer {
     let moved = match claim {
         Ok(travel) => match target {
-            Some(position) => travel.move_to(position),
-            None => travel.home(),
+            Target::Home => travel.home(),
+            Target::Position(position) => travel.move_to(position),
+            Target::EndStop(side) => travel.drive_to(side),
         },
         Err(error) => Moved {
             outcome: Err(error),
-            position_nm: session.position().counted_nm,
+            position_nm: session.state().position.counted_nm,
         },
     };
-    let fields = json!({ "position_nm": moved.position_nm });
-    match moved.outcome {
-        Ok(()) => Answer::ok(fields),
-        Err(error) => refused(session, &Refusal::Rail(error), fields),
+    let mut fields = json!({ "position_nm": moved.position_nm });
+    match (target, moved.outcome) {
+        // The stop that was asked for is what a drive into it is for.
+        (Target::EndStop(side), Err(RailError::EndStop(reached))) if reached == side => {
+            fields["side"] = side_name(side).into();
+            Answer::ok(fields)
+        }
+        (_, Ok(())) => Answer::ok(fields),
+        (_, Err(error)) => refused(session, &Refusal::Rail(error), fields),
     }
 }
 
@@ -258,14 +331,13 @@ fn call(session: &Session, call: Call) -> Answer {
     match call {
         Call::Stop => answer(session.stop().map(|()| json!({})).map_err(Refusal::Rail)),
         Call::Reset => answer(session.reset().map(|()| json!({})).map_err(Refusal::Rail)),
-        Call::Position => {
-            let position = session.position();
-            Answer::ok(json!({
+        Call::Position => answer(session.position().map(|position| {
+            json!({
                 "position_nm": position.counted_nm,
                 "carriage_nm": position.carriage_nm,
                 "subject_at_nm": session.device().subject_at_nm,
-            }))
-        }
+            })
+        })),
         Call::Fire => answer(
             session
                 .fire()
@@ -285,10 +357,9 @@ fn call(session: &Session, call: Call) -> Answer {
                 .photo(shot)
                 .map(|png| json!({ "shot": shot, "png": BASE64_STANDARD.encode(png) })),
         ),
-        Call::Camera => {
-            let camera = session.camera();
+        Call::Camera => answer(session.camera().map(|camera| {
             let status = camera.status;
-            Answer::ok(json!({
+            json!({
                 "ready": status.ready.is_none(),
                 "reason": status.ready.map(|(_, wait)| wait_name(wait)),
                 "ready_at_s": status.ready.map(|(until, _)| until.as_secs_f64()),
@@ -298,8 +369,28 @@ fn call(session: &Session, call: Call) -> Answer {
                 "card_free": status.card_free,
                 "buffered": status.buffered,
                 "shots": camera.shots,
+            })
+        })),
+        Call::State => {
+            let state = session.state();
+            let faults: Vec<&str> = EVENTS
+                .iter()
+                .filter_map(|&(name, event)| match event {
+                    Event::Set(fault) if state.faults.contains(&fault) => name.strip_prefix("set_"),
+                    _ => None,
+                })
+                .collect();
+            Answer::ok(json!({
+                "powered": state.powered,
+                "position_nm": state.position.counted_nm,
+                "carriage_nm": state.position.carriage_nm,
+                "end_stop": state.end_stop.map(side_name),
+                "battery_empty": state.battery_empty,
+                "card_full": state.card_full,
+                "faults": faults,
             }))
         }
+        Call::Event(event) => answer(session.apply(event).map(|()| json!({}))),
     }
 }
 
@@ -311,11 +402,62 @@ fn send(writer: &Mutex<TcpStream>, message: &Value) {
     let _ = writer.write_all(line.as_bytes());
 }
 
+/// Prints one line on the terminal.
+fn print(line: fmt::Arguments<'_>) {
+    // A closed terminal is no reason to stop serving.
+    let _ = writeln!(io::stdout(), "{line}");
+}
+
 /// Prints the request's line, then replies.
 fn reply(writer: &Mutex<TcpStream>, name: &str, id: Value, answer: Answer) {
-    // A closed terminal is no reason to stop serving.
-    let _ = writeln!(io::stdout(), "{name} {}", answer.outcome());
+    print(format_args!("{name} {}", answer.outcome()));
     send(writer, &answer.message(id));
+}
+
+/// Runs `request` on a thread of its own and hands its answer to `done`.
+fn start<'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    session: &'scope Session,
+    request: Request,
+    done: impl FnOnce(Answer) + Send + 'scope,
+) {
+    match request {
+        Request::Move(target) => {
+            // Claimed before the next line is read, so that a stop or a reset
+            // in it finds the move.
+            let claim = session.claim_rail();
+            scope.spawn(move || done(travel(session, claim, target)));
+        }
+        Request::Call(request) => {
+            scope.spawn(move || done(call(session, request)));
+        }
+    }
+}
+
+/// Sets off the events typed on the standard input, one word per line, until
+/// the input ends.
+fn typed<'scope>(scope: &'scope Scope<'scope, '_>, session: &'scope Session) {
+    for line in io::stdin().lock().split(b'\n') {
+        let Ok(line) = line else { break };
+        let line = String::from_utf8_lossy(&line);
+        let word = line.trim();
+        if word.is_empty() {
+            continue;
+        }
+        match event(word) {
+            Some(request) => {
+                let word = word.to_owned();
+                start(scope, session, request, move |answer| {
+                    print(format_args!("{word} {}", answer.outcome()));
+                });
+            }
+            None => print(format_args!(
+                "no event is called {}; the words are {}",
+                word.escape_default(),
+                event_words()
+            )),
+        }
+    }
 }
 
 /// Serves one client until it disconnects. Every request runs on its own
@@ -344,17 +486,9 @@ fn converse(session: &Session, stream: TcpStream) -> io::Result<()> {
             }
             let Incoming { id, name, request } = parse(&line);
             match request {
-                Ok(Request::Move(target)) => {
-                    // Claimed before the next line is read, so that a stop or
-                    // a reset in it finds the move.
-                    let claim = session.claim_rail();
-                    scope.spawn(move || {
-                        reply(writer, &name, id, travel(session, claim, target));
-                    });
-                }
-                Ok(Request::Call(request)) => {
-                    scope.spawn(move || reply(writer, &name, id, call(session, request)));
-                }
+                Ok(request) => start(scope, session, request, move |answer| {
+                    reply(writer, &name, id, answer);
+                }),
                 Err(answer) => reply(writer, &name, id, answer),
             }
         }
@@ -384,6 +518,7 @@ pub(crate) fn serve(device: Device, names: &str, port: u16) -> Result<(), String
     let taken = &AtomicBool::new(false);
     let session = &session;
     thread::scope(|scope| {
+        scope.spawn(move || typed(scope, session));
         for stream in listener.incoming() {
             let stream = match stream {
                 Ok(stream) => stream,
@@ -436,6 +571,11 @@ mod tests {
         };
         assert_eq!(names("\n## Requests\n"), sorted(REQUESTS.to_vec()));
         assert_eq!(names("\n## Codes\n"), sorted(CODES.to_vec()));
+        let events = EVENTS.map(|(name, _)| name);
+        assert_eq!(names("\n## Events\n"), sorted(events.to_vec()));
+        for name in events {
+            assert!(REQUESTS.contains(&name), "{name}");
+        }
 
         // What the program can answer is what the lists name.
         for name in REQUESTS {

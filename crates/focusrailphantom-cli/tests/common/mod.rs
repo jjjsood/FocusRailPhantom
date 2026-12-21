@@ -6,11 +6,11 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Output, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub const WIDTH: u32 = 64;
 pub const HEIGHT: u32 = 48;
@@ -73,6 +73,8 @@ pub fn run(args: &[&str]) -> Output {
 /// A program serving its interface, stopped when dropped.
 pub struct Served {
     child: Child,
+    /// The program's input, until it is closed.
+    stdin: Option<ChildStdin>,
     pub start_line: String,
     pub address: SocketAddr,
     /// What the program prints after the start line.
@@ -84,6 +86,7 @@ pub fn serve(flags: &[&str]) -> Served {
     let mut child = Command::new(env!("CARGO_BIN_EXE_focusrailphantom-cli"))
         .args(["serve", "--port", "0"])
         .args(flags)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .expect("run the program");
@@ -98,6 +101,7 @@ pub fn serve(flags: &[&str]) -> Served {
         panic!("no address in {start_line:?}");
     };
     Served {
+        stdin: child.stdin.take(),
         child,
         start_line,
         address,
@@ -119,6 +123,29 @@ impl Served {
             thread::sleep(Duration::from_millis(10));
         }
         panic!("the program stayed busy");
+    }
+
+    /// The next line the program prints, without its newline.
+    pub fn printed(&mut self) -> String {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).expect("a printed line");
+        line.trim_end_matches('\n').to_owned()
+    }
+
+    /// Writes `line` on the program's input.
+    pub fn type_line(&mut self, line: &str) {
+        let input = self.stdin.as_mut().expect("an open input");
+        writeln!(input, "{line}").expect("type a line");
+    }
+
+    /// Types `word` and returns the next printed line.
+    pub fn type_word(&mut self, word: &str) -> String {
+        self.type_line(word);
+        self.printed()
+    }
+
+    pub fn close_input(&mut self) {
+        self.stdin = None;
     }
 
     /// Stops the program.
@@ -172,6 +199,42 @@ impl Client {
         self.send(format!("{request}\n"));
         self.receive()
     }
+}
+
+/// The reply, asserted to be `ok`.
+#[track_caller]
+pub fn ok(reply: Value) -> Value {
+    assert_eq!(reply["type"], "ok", "{reply}");
+    reply
+}
+
+/// The reply, asserted to be an error of `code`.
+#[track_caller]
+pub fn refused(reply: Value, code: &str) -> Value {
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert_eq!(reply["code"], code, "{reply}");
+    assert!(reply["detail"].is_string(), "{reply}");
+    reply
+}
+
+pub fn number(value: &Value) -> f64 {
+    value
+        .as_f64()
+        .unwrap_or_else(|| panic!("no number: {value}"))
+}
+
+pub fn integer(value: &Value) -> i64 {
+    value
+        .as_i64()
+        .unwrap_or_else(|| panic!("no integer: {value}"))
+}
+
+pub fn position(client: &mut Client) -> Value {
+    ok(client.request(json!({"type": "position"})))["position_nm"].take()
+}
+
+pub fn move_to(position_nm: i64) -> Value {
+    json!({"type": "move_to", "position_nm": position_nm})
 }
 
 /// A path as an argument of the program.

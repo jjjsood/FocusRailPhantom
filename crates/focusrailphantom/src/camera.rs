@@ -201,11 +201,22 @@ struct State {
     idle_since: Duration,
     /// Shots taken, the buffered ones included.
     taken: u64,
+    /// The most shots `taken` can reach on the card.
+    card_shots: u64,
     /// The charge left at `settled`.
     battery: f64,
     settled: Duration,
     misfire: bool,
     no_answer: bool,
+}
+
+impl State {
+    fn fault(&mut self, fault: CameraFault) -> &mut bool {
+        match fault {
+            CameraFault::Misfire => &mut self.misfire,
+            CameraFault::NoAnswer => &mut self.no_answer,
+        }
+    }
 }
 
 /// A simulated still camera on the clock `C`.
@@ -229,6 +240,7 @@ impl<C: Clock> Camera<C> {
             waking_until: Duration::ZERO,
             idle_since: now,
             taken: 0,
+            card_shots: params.card_shots,
             battery: params.battery_capacity,
             settled: now,
             misfire: false,
@@ -257,7 +269,7 @@ impl<C: Clock> Camera<C> {
         if state.battery <= 0.0 || state.battery < self.params.drain_per_shot {
             return Err(FireError::Refused(Refusal::BatteryEmpty));
         }
-        if state.taken >= self.params.card_shots {
+        if state.taken >= state.card_shots {
             return Err(FireError::Refused(Refusal::CardFull));
         }
         if now > self.sleeps_at(&state) {
@@ -302,12 +314,26 @@ impl<C: Clock> Camera<C> {
         self.switch_fault(fault, false);
     }
 
+    /// Whether `fault` is set.
+    pub fn has_fault(&self, fault: CameraFault) -> bool {
+        *self.lock().fault(fault)
+    }
+
     fn switch_fault(&self, fault: CameraFault, set: bool) {
+        *self.lock().fault(fault) = set;
+    }
+
+    /// Sets the charge left at this instant, in the unit of the battery
+    /// capacity; below zero counts as empty.
+    pub fn set_battery(&self, charge: f64) {
+        self.settle().0.battery = charge.max(0.0);
+    }
+
+    /// Sets how many more shots the card holds. The shots still in the buffer
+    /// are taken already and are not among them.
+    pub fn set_card_free(&self, shots: u64) {
         let mut state = self.lock();
-        *match fault {
-            CameraFault::Misfire => &mut state.misfire,
-            CameraFault::NoAnswer => &mut state.no_answer,
-        } = set;
+        state.card_shots = state.taken.saturating_add(shots);
     }
 
     /// The charge left at this instant.
@@ -329,7 +355,7 @@ impl<C: Clock> Camera<C> {
             ready,
             asleep,
             battery: state.battery,
-            card_free: self.params.card_shots.saturating_sub(state.taken),
+            card_free: state.card_shots.saturating_sub(state.taken),
             buffered: state.writing.len(),
         }
     }

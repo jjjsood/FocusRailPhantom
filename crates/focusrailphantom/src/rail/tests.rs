@@ -873,3 +873,29 @@ fn same_calls_with_faults_give_the_same_run() {
         );
     }
 }
+
+#[test]
+fn power_and_set_faults_can_be_read() {
+    let (rail, _) = rail(params());
+    assert!(rail.powered());
+    rail.power_off().expect("a powered rail");
+    assert!(!rail.powered());
+    rail.power_on().expect("switching on");
+    assert!(rail.powered());
+
+    for fault in [
+        RailFault::RefuseMove,
+        RailFault::StuckAxis,
+        RailFault::NoAnswer,
+    ] {
+        assert!(!rail.has_fault(fault), "{fault:?}");
+        rail.set_fault(fault);
+        assert!(rail.has_fault(fault), "{fault:?}");
+        rail.clear_fault(fault);
+        assert!(!rail.has_fault(fault), "{fault:?}");
+    }
+    // The one-shot fault is gone with the move that reports it.
+    rail.set_fault(RailFault::RefuseMove);
+    assert_eq!(rail.move_by(10), Err(RailError::MoveRefused));
+    assert!(!rail.has_fault(RailFault::RefuseMove));
+}

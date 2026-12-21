@@ -10,48 +10,15 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use common::{Client, run, scene_dir, serve, stderr, text, tmp_dir};
+use common::{
+    Client, integer, move_to, number, ok, position, refused, run, scene_dir, serve, stderr, text,
+    tmp_dir,
+};
 use focusrailphantom::image::{Scene, Shot};
 use focusrailphantom::profile::{CameraProfile, RailProfile};
 use serde_json::{Value, json};
 
 const MM: i64 = 1_000_000;
-
-/// The reply, asserted to be `ok`.
-#[track_caller]
-fn ok(reply: Value) -> Value {
-    assert_eq!(reply["type"], "ok", "{reply}");
-    reply
-}
-
-/// The reply, asserted to be an error of `code`.
-#[track_caller]
-fn refused(reply: Value, code: &str) -> Value {
-    assert_eq!(reply["type"], "error", "{reply}");
-    assert_eq!(reply["code"], code, "{reply}");
-    assert!(reply["detail"].is_string(), "{reply}");
-    reply
-}
-
-fn number(value: &Value) -> f64 {
-    value
-        .as_f64()
-        .unwrap_or_else(|| panic!("no number: {value}"))
-}
-
-fn integer(value: &Value) -> i64 {
-    value
-        .as_i64()
-        .unwrap_or_else(|| panic!("no integer: {value}"))
-}
-
-fn position(client: &mut Client) -> Value {
-    ok(client.request(json!({"type": "position"})))["position_nm"].take()
-}
-
-fn move_to(position_nm: i64) -> Value {
-    json!({"type": "move_to", "position_nm": position_nm})
-}
 
 /// The samples of a photo reply's PNG, checked to be linear 16-bit RGB.
 fn samples(reply: &Value) -> Vec<u16> {

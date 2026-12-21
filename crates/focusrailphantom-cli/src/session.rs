@@ -8,10 +8,10 @@ use std::thread;
 use std::time::Duration;
 
 use focusrailphantom::ParamError;
-use focusrailphantom::camera::{Camera, CameraStatus, FireError};
+use focusrailphantom::camera::{Camera, CameraFault, CameraStatus, FireError};
 use focusrailphantom::clock::{Clock, RealClock};
 use focusrailphantom::image::Shot;
-use focusrailphantom::rail::{Phase, Rail, RailError};
+use focusrailphantom::rail::{Phase, Rail, RailError, RailFault, Side};
 
 use crate::run::{Device, png_bytes};
 
@@ -35,6 +35,47 @@ impl fmt::Display for Refusal {
             Self::NoPhoto(reason) => f.write_str(reason),
         }
     }
+}
+
+/// A failure that an event sets on the devices and clears again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fault {
+    RefuseMove,
+    Misfire,
+    NoAnswer,
+    StuckAxis,
+}
+
+impl Fault {
+    const ALL: [Self; 4] = [
+        Self::RefuseMove,
+        Self::Misfire,
+        Self::NoAnswer,
+        Self::StuckAxis,
+    ];
+
+    /// What the fault is on the rail and on the camera.
+    fn parts(self) -> (Option<RailFault>, Option<CameraFault>) {
+        match self {
+            Self::RefuseMove => (Some(RailFault::RefuseMove), None),
+            Self::Misfire => (None, Some(CameraFault::Misfire)),
+            Self::NoAnswer => (Some(RailFault::NoAnswer), Some(CameraFault::NoAnswer)),
+            Self::StuckAxis => (Some(RailFault::StuckAxis), None),
+        }
+    }
+}
+
+/// What a caller sets off on the running devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Event {
+    /// A drive into an end stop, which is a move: see [`Travel::drive_to`].
+    EndStop(Side),
+    EmptyBattery,
+    FillCard,
+    PowerOff,
+    PowerOn,
+    Set(Fault),
+    Clear(Fault),
 }
 
 /// What a reset replaces.
@@ -89,6 +130,26 @@ pub(crate) struct Position {
     /// `None` while unknown, until the rail is homed.
     pub counted_nm: Option<i64>,
     pub carriage_nm: i64,
+}
+
+impl Position {
+    fn of(rail: &Rail<RealClock>) -> Self {
+        Self {
+            counted_nm: rail.counted_position_nm(),
+            carriage_nm: rail.carriage_nm(),
+        }
+    }
+}
+
+/// Everything an event can change, at one instant.
+pub(crate) struct State {
+    pub powered: bool,
+    pub position: Position,
+    /// The end stop the carriage stands at.
+    pub end_stop: Option<Side>,
+    pub battery_empty: bool,
+    pub card_full: bool,
+    pub faults: Vec<Fault>,
 }
 
 /// The camera at one instant.
@@ -158,19 +219,28 @@ impl Session {
         }
     }
 
-    pub fn position(&self) -> Position {
+    /// Where the rail is, unless it does not answer or has no power.
+    pub fn position(&self) -> Result<Position, Refusal> {
         let models = self.models();
-        Position {
-            counted_nm: models.rail.counted_position_nm(),
-            carriage_nm: models.rail.carriage_nm(),
+        // The rail's own order of reasons.
+        if models.rail.has_fault(RailFault::NoAnswer) {
+            Err(Refusal::Rail(RailError::NoAnswer))
+        } else if !models.rail.powered() {
+            Err(Refusal::Rail(RailError::PoweredOff))
+        } else {
+            Ok(Position::of(&models.rail))
         }
     }
 
-    pub fn camera(&self) -> CameraReading {
+    /// The camera, unless it does not answer.
+    pub fn camera(&self) -> Result<CameraReading, Refusal> {
         let models = self.models();
+        if models.camera.has_fault(CameraFault::NoAnswer) {
+            return Err(Refusal::Fire(FireError::NoAnswer));
+        }
         let status = models.camera.status();
         let full = self.device.full_charge;
-        CameraReading {
+        Ok(CameraReading {
             status,
             battery_percent: if full > 0.0 {
                 100.0 * status.battery / full
@@ -179,7 +249,62 @@ impl Session {
             },
             shots: models.shots().len(),
             now: models.clock.now(),
+        })
+    }
+
+    /// What the events have changed; it answers whatever state the devices are
+    /// in.
+    pub fn state(&self) -> State {
+        let models = self.models();
+        let status = models.camera.status();
+        let position = Position::of(&models.rail);
+        let rail = &self.device.rail.rail;
+        // At a stop, no whole microstep fits between it and the carriage.
+        let at = position.carriage_nm;
+        let end_stop = if at.saturating_sub(rail.low_stop_nm) < rail.step_nm {
+            Some(Side::Low)
+        } else if rail.high_stop_nm.saturating_sub(at) < rail.step_nm {
+            Some(Side::High)
+        } else {
+            None
+        };
+        let drain = self.device.camera.camera.drain_per_shot;
+        let set = |fault: &Fault| {
+            let (rail, camera) = fault.parts();
+            rail.is_some_and(|f| models.rail.has_fault(f))
+                || camera.is_some_and(|f| models.camera.has_fault(f))
+        };
+        State {
+            powered: models.rail.powered(),
+            position,
+            end_stop,
+            battery_empty: status.battery <= 0.0 || status.battery < drain,
+            card_full: status.card_free == 0,
+            faults: Fault::ALL.into_iter().filter(set).collect(),
         }
+    }
+
+    /// Sets off an event that takes effect at once.
+    pub fn apply(&self, event: Event) -> Result<(), Refusal> {
+        let models = self.models();
+        match event {
+            Event::EndStop(_) => unreachable!("an end stop is driven into on a claimed rail"),
+            Event::EmptyBattery => models.camera.set_battery(0.0),
+            Event::FillCard => models.camera.set_card_free(0),
+            Event::PowerOff => models.rail.power_off().map_err(Refusal::Rail)?,
+            Event::PowerOn => models.rail.power_on().map_err(Refusal::Rail)?,
+            Event::Set(fault) => {
+                let (rail, camera) = fault.parts();
+                rail.inspect(|&f| models.rail.set_fault(f));
+                camera.inspect(|&f| models.camera.set_fault(f));
+            }
+            Event::Clear(fault) => {
+                let (rail, camera) = fault.parts();
+                rail.inspect(|&f| models.rail.clear_fault(f));
+                camera.inspect(|&f| models.camera.clear_fault(f));
+            }
+        }
+        Ok(())
     }
 
     /// Takes a shot if the camera is ready, and records what its photo needs.
@@ -248,6 +373,20 @@ impl Travel<'_> {
     /// Moves the rail and returns when it is there.
     pub fn move_to(self, target_nm: i64) -> Moved {
         let outcome = self.models.rail.move_to(target_nm);
+        self.moved(outcome)
+    }
+
+    /// Drives into the `side` end stop, whether or not the position is known.
+    /// The stop ends it with [`RailError::EndStop`].
+    pub fn drive_to(self, side: Side) -> Moved {
+        let rail = &self.session.device.rail.rail;
+        // Further than the travel is long, wherever the rail stands.
+        let past = rail.high_stop_nm.saturating_sub(rail.low_stop_nm);
+        let past = past.saturating_mul(2);
+        let outcome = self.models.rail.move_by(match side {
+            Side::Low => -past,
+            Side::High => past,
+        });
         self.moved(outcome)
     }
 
@@ -323,9 +462,9 @@ mod tests {
         let run = || {
             let session = session("--not-homed --card-free 2");
             let seen = || {
-                let camera = session.camera();
+                let camera = session.camera().expect("a camera that answers");
                 (
-                    session.position().counted_nm,
+                    session.position().expect("a powered rail").counted_nm,
                     camera.status.card_free,
                     camera.shots,
                 )
@@ -378,17 +517,19 @@ mod tests {
     fn stop_and_reads_overtake_a_running_move() {
         const TARGET: i64 = 20_000_000;
         let session = session("--rail long-travel");
+        let counted = || session.position().expect("a powered rail").counted_nm;
         thread::scope(|scope| {
             let travel = session.claim_rail().expect("idle");
             let moving = scope.spawn(|| travel.move_to(TARGET));
             // Past the ramp of 2.8 mm, so the rail cruises.
-            while session.position().counted_nm < Some(4_000_000) {
+            while counted() < Some(4_000_000) {
                 thread::sleep(Duration::from_millis(1));
             }
-            let reads = scope.spawn(|| (session.position(), session.camera()));
+            let reads = scope.spawn(|| (counted(), session.camera()));
             let (position, camera) = reads.join().expect("the reads");
+            let camera = camera.expect("a camera that answers");
             assert!(!moving.is_finished(), "the reads waited for the move");
-            assert!(position.counted_nm < Some(TARGET));
+            assert!(position < Some(TARGET));
             assert_eq!(camera.status.card_free, 3_000);
 
             let stop = scope.spawn(|| session.stop());
