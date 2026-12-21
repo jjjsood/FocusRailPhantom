@@ -11,8 +11,8 @@ mod tests;
 
 use std::error::Error;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::BufReader;
+use std::fs;
+use std::io::{self, Cursor};
 use std::path::Path;
 use std::time::Duration;
 
@@ -159,8 +159,28 @@ impl fmt::Display for PhotoError {
 
 impl Error for PhotoError {}
 
-/// The names of the scene folders under `scenes/`.
-const SCENES: [&str; 1] = ["cicindela_campestris_front"];
+/// A scene folder compiled into the library: its `scene.json`, and the picture
+/// and depth map under the file names that `scene.json` gives.
+struct Shipped {
+    name: &'static str,
+    json: &'static [u8],
+    image: (&'static str, &'static [u8]),
+    depth: (&'static str, &'static [u8]),
+}
+
+/// The scene folders under `scenes/`.
+const SCENES: [Shipped; 1] = [Shipped {
+    name: "cicindela_campestris_front",
+    json: include_bytes!("../scenes/cicindela_campestris_front/scene.json"),
+    image: (
+        "image.png",
+        include_bytes!("../scenes/cicindela_campestris_front/image.png"),
+    ),
+    depth: (
+        "depth.f32",
+        include_bytes!("../scenes/cicindela_campestris_front/depth.f32"),
+    ),
+}];
 
 /// A scene that cannot be loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,17 +228,23 @@ pub struct Scene {
 impl Scene {
     /// The names [`shipped`](Self::shipped) knows.
     pub fn names() -> Vec<&'static str> {
-        SCENES.to_vec()
+        SCENES.iter().map(|scene| scene.name).collect()
     }
 
-    /// The scene that comes with the library under `name`, read from the
-    /// library's source folder.
+    /// The scene that comes with the library under `name`. It is compiled in,
+    /// so no file is read.
     pub fn shipped(name: &str) -> Result<Self, SceneError> {
-        if !SCENES.contains(&name) {
-            let problem = format!("no shipped scene; there are {}", SCENES.join(", "));
+        let Some(scene) = SCENES.iter().find(|scene| scene.name == name) else {
+            let problem = format!("no shipped scene; there are {}", Self::names().join(", "));
             return Err(SceneError::new(name, problem));
-        }
-        Self::load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes")).join(name))
+        };
+        Self::parse(scene.json, |wanted| {
+            [scene.image, scene.depth]
+                .into_iter()
+                .find(|&(file, _)| file == wanted)
+                .map(|(_, bytes)| bytes)
+                .ok_or_else(|| io::Error::other("not compiled into the library"))
+        })
     }
 
     /// The first and last rail offset [`photo`](Self::photo) accepts.
@@ -230,10 +256,19 @@ impl Scene {
     /// PNG and a depth map of little-endian `f32` metres, one per pixel.
     pub fn load(dir: impl AsRef<Path>) -> Result<Self, SceneError> {
         let dir = dir.as_ref();
-        let text =
+        let json =
             fs::read(dir.join("scene.json")).map_err(|e| SceneError::new("scene.json", e))?;
+        Self::parse(&json, |file| fs::read(dir.join(file)))
+    }
+
+    /// The scene that `json`, the text of a `scene.json`, describes; `read`
+    /// gives the bytes of each file it names.
+    fn parse<B: AsRef<[u8]>>(
+        json: &[u8],
+        read: impl Fn(&str) -> io::Result<B>,
+    ) -> Result<Self, SceneError> {
         let meta: Value =
-            serde_json::from_slice(&text).map_err(|e| SceneError::new("scene.json", e))?;
+            serde_json::from_slice(json).map_err(|e| SceneError::new("scene.json", e))?;
         let entry = |key: &str| {
             meta.pointer(&format!("/{}", key.replace('.', "/")))
                 .ok_or_else(|| SceneError::new(key, "missing from scene.json"))
@@ -261,12 +296,15 @@ impl Scene {
         let focal_mm = number("camera.focal_mm")?;
         let sensor_width_mm = number("camera.sensor_width_mm")?;
         let focus_m = number("camera.focus_m")?;
-        let rgb = read_rgb16(dir, name("image.file")?, width, height)?;
+        let image_file = name("image.file")?;
+        let image = read(image_file).map_err(|e| SceneError::new(image_file, e))?;
+        let rgb = read_rgb16(image.as_ref(), image_file, width, height)?;
 
         let depth_file = name("depth.file")?;
         let background = number("depth.background")? as f32;
         let failed = |problem: String| SceneError::new(depth_file, problem);
-        let bytes = fs::read(dir.join(depth_file)).map_err(|e| failed(e.to_string()))?;
+        let depth = read(depth_file).map_err(|e| failed(e.to_string()))?;
+        let bytes = depth.as_ref();
         // The PNG of this size is in memory, so the product cannot overflow.
         let expected = width * height * 4;
         if bytes.len() != expected {
@@ -445,16 +483,15 @@ fn smear(
         .collect()
 }
 
-/// The pixels of the 16-bit RGB PNG `name` in `dir`.
+/// The pixels of `data`, the 16-bit RGB PNG file called `name`.
 fn read_rgb16(
-    dir: &Path,
+    data: &[u8],
     name: &str,
     width: usize,
     height: usize,
 ) -> Result<Vec<[f32; 3]>, SceneError> {
     let failed = |e: &dyn fmt::Display| SceneError::new(name, e);
-    let file = File::open(dir.join(name)).map_err(|e| failed(&e))?;
-    let mut reader = png::Decoder::new(BufReader::new(file))
+    let mut reader = png::Decoder::new(Cursor::new(data))
         .read_info()
         .map_err(|e| failed(&e))?;
     let info = reader.info();

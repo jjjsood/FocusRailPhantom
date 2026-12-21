@@ -168,7 +168,8 @@ fn matches_thin_lens_references() {
             .map(|r| {
                 let offset_m = r["rail_offset_m"].as_f64().expect("offset");
                 let file = r["file"].as_str().expect("file name");
-                let rgb = read_rgb16(&dir, file, scene.width, scene.height).expect("reference");
+                let data = fs::read(dir.join(file)).expect("reference");
+                let rgb = read_rgb16(&data, file, scene.width, scene.height).expect("reference");
                 ((offset_m * 1e9).round() as i64, rgb)
             })
             .collect();
@@ -377,6 +378,37 @@ fn shipped_scene_by_name() {
             .photo(&OPTICS, &settled(offset, 8.0))
             .expect_err("refused");
         assert!(matches!(e, PhotoError::Offset { .. }), "{e}");
+    }
+}
+
+#[test]
+fn shipped_scene_equals_its_folder() {
+    for name in Scene::names() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes");
+        let folder = Scene::load(dir.join(name)).expect("the scene folder");
+        let shipped = Scene::shipped(name).expect("the shipped scene");
+        assert_eq!(shipped.width, folder.width, "{name}");
+        assert_eq!(shipped.height, folder.height, "{name}");
+        assert_eq!(shipped.travel_nm, folder.travel_nm, "{name}");
+        assert_eq!(shipped.focal_mm, folder.focal_mm, "{name}");
+        assert_eq!(shipped.sensor_width_mm, folder.sensor_width_mm, "{name}");
+        assert_eq!(shipped.focus_m, folder.focus_m, "{name}");
+        assert!(shipped.rgb == folder.rgb, "{name}: RGB samples differ");
+        assert!(
+            shipped.inverse_depth == folder.inverse_depth,
+            "{name}: inverse depths differ"
+        );
+    }
+}
+
+#[test]
+fn embedded_scene_names_its_embedded_files() {
+    for scene in &SCENES {
+        let meta: Value = serde_json::from_slice(scene.json).expect("scene.json is JSON");
+        for (key, (file, _)) in [("/image/file", scene.image), ("/depth/file", scene.depth)] {
+            let named = meta.pointer(key).and_then(Value::as_str);
+            assert_eq!(named, Some(file), "{}: {key}", scene.name);
+        }
     }
 }
 
