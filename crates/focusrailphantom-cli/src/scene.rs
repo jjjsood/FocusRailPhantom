@@ -65,8 +65,7 @@ fn download(url: &str, scenes: &Path, name: &str) -> Result<Scene, String> {
         Err(e) if !dir.exists() => Err(format!("cannot create {}: {e}", dir.display())),
         _ => Ok(()),
     });
-    // Both are there only as far as this run came; a folder that stays does no
-    // harm.
+    // Cleanup errors are ignored: a leftover folder does no harm.
     let _ = fs::remove_dir_all(&part);
     if fetched.is_err() && new {
         let _ = fs::remove_dir(scenes);

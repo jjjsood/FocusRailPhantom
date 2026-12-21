@@ -3,8 +3,8 @@
 """Shoots a short focus stack through `focusrailphantom-cli serve`.
 
 Homes the rail, moves to each position, lets the rail settle, fires once there
-and saves the photo as a PNG file. Needs a running `serve` and nothing but Python 3; the requests are
-described in the interface reference, interface.md.
+and saves the photo as a PNG file. Needs a running `serve` and nothing but
+Python 3; the requests are described in docs/interface.md of the repository.
 """
 
 import argparse
