@@ -84,6 +84,8 @@ a `reset`.
 - A `fire` on a sleeping camera wakes it and is answered `not_ready`.
 - In an `end_stop` reply at the high end stop, the counted `position_nm` can lie
   past the stop by the rail's backlash, while the carriage is at the stop.
+- With the axis stuck, the `ok` reply to `end_stop_low` or `end_stop_high` has
+  no `side`.
 
 ## Events
 
