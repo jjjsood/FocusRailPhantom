@@ -150,20 +150,15 @@ struct Incoming {
 }
 
 fn parse(line: &[u8]) -> Incoming {
-    let message = match serde_json::from_slice(line) {
-        Ok(Value::Object(message)) => Ok(message),
-        Ok(_) => Err("a request is a JSON object".to_owned()),
-        Err(e) => Err(format!("not JSON: {e}")),
+    let bad = |detail: String| Incoming {
+        id: Value::Null,
+        name: "-".to_owned(),
+        request: Err(Answer::error("bad_request", detail, json!({}))),
     };
-    let message = match message {
-        Ok(message) => message,
-        Err(detail) => {
-            return Incoming {
-                id: Value::Null,
-                name: "-".to_owned(),
-                request: Err(Answer::error("bad_request", detail, json!({}))),
-            };
-        }
+    let message = match serde_json::from_slice(line) {
+        Ok(Value::Object(message)) => message,
+        Ok(_) => return bad("a request is a JSON object".to_owned()),
+        Err(e) => return bad(format!("not JSON: {e}")),
     };
     let id = message.get("id").cloned().unwrap_or_default();
     let kind = message.get("type").and_then(Value::as_str);
