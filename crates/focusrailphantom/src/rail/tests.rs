@@ -66,13 +66,19 @@ type UnderWay = (
 fn under_way(params: RailParams, target_nm: i64) -> UnderWay {
     let clock = Arc::new(HeldClock::default());
     let rail = Arc::new(Rail::new(params, clock.clone()).expect("valid parameters"));
+    let handle = start(&rail, target_nm);
+    (rail, clock, handle)
+}
+
+/// Starts a move and returns once it is under way.
+fn start(rail: &Arc<Rail<HeldClock>>, target_nm: i64) -> JoinHandle<Result<(), RailError>> {
     let mover = rail.clone();
     let handle = thread::spawn(move || mover.move_to(target_nm));
     while rail.motion().phase == Phase::Idle {
         assert!(!handle.is_finished(), "the move ended before time passed");
         thread::yield_now();
     }
-    (rail, clock, handle)
+    handle
 }
 
 #[test]
@@ -147,11 +153,7 @@ fn move_duration_follows_the_velocity_profile() {
     let (rail, clock, handle) = under_way(p, p.low_stop_nm + 5_000_000);
     clock.set(10.0);
     handle.join().unwrap().unwrap();
-    let mover = rail.clone();
-    let handle = thread::spawn(move || mover.move_to(0));
-    while rail.motion().phase == Phase::Idle {
-        thread::yield_now();
-    }
+    let handle = start(&rail, 0);
     clock.set(11.0);
     assert_eq!(rail.motion().velocity_nm_per_s, -v);
     clock.set(30.0);

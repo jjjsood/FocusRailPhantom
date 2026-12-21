@@ -403,11 +403,7 @@ impl<C: Clock> Rail<C> {
     }
 
     /// Takes the motor to `target_steps`, or as far as the end stops allow.
-    fn travel<'a>(
-        &'a self,
-        state: MutexGuard<'a, State>,
-        target_steps: i64,
-    ) -> Result<(), RailError> {
+    fn travel(&self, state: MutexGuard<'_, State>, target_steps: i64) -> Result<(), RailError> {
         let (low, high) = self.params.step_range();
         let cut = if target_steps < low {
             Some(Side::Low)
