@@ -43,11 +43,13 @@ ones are under `crates/focusrailphantom/profiles/`.
 To test how a program takes a failure, set one when the run starts:
 `--refuse-move` (the rail refuses its first move), `--misfire` (the camera's
 first trigger fails), `--no-answer` (rail and camera do not answer) or
-`--stuck-axis` (moves report success without moving). In the library, `Rail` and
-`Camera` take the same faults with `set_fault` and `clear_fault`.
+`--stuck-axis` (moves report success without moving). For the other ways a run
+stops: `--not-homed` starts with a rail that does not know its position,
+`--power-cut-before N` cuts its power before shot N, and `--battery-percent` and
+`--card-free` start with less charge or space.
 
-A run that is refused prints one sentence; the photos and records of the earlier
-shots stay.
+A run that stops early says why; the photos and records of the earlier shots
+stay.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -62,6 +64,22 @@ shots stay.
 | 8 | the trigger failed |
 | 9 | the rail or the camera does not answer |
 | 10 | the rail did not reach the commanded position |
+
+## Using the library
+
+The `focusrailphantom` crate gives a program the same parts to drive itself:
+
+- `rail::Rail` moves, homes, stops and loses power.
+- `camera::Camera` fires, or says why it took no shot; it never waits.
+- `image::Scene` renders the photo for a rail offset, lens and aperture.
+- `profile::RailProfile` and `profile::CameraProfile` load shipped or TOML
+  profiles.
+- `clock::RealClock` runs the devices in real time; `clock::VirtualClock` lets
+  time pass only when waited for or advanced.
+
+`Rail` and `Camera` take faults with `set_fault` and `clear_fault`. Shipped
+scenes are read from the crate's source folder, which has to stay where it was
+built.
 
 ## Licence
 
