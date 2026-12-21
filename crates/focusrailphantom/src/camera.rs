@@ -258,7 +258,10 @@ impl<C: Clock> Camera<C> {
 
     /// The state brought up to this instant.
     fn settle(&self) -> (MutexGuard<'_, State>, Duration) {
-        let mut state = self.lock();
+        let mut state = self
+            .state
+            .lock()
+            .expect("no holder of the camera state panics");
         let now = self.clock.now();
         while state.writing.front().is_some_and(|&landing| landing <= now) {
             state.writing.pop_front();
@@ -276,11 +279,5 @@ impl<C: Clock> Camera<C> {
     /// The camera is asleep after this instant unless something happens first.
     fn sleeps_at(&self, state: &State) -> Duration {
         state.idle_since.saturating_add(self.timing.sleep_after)
-    }
-
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .expect("no holder of the camera state panics")
     }
 }
