@@ -769,10 +769,10 @@ fn faults_combine_without_panic() {
             };
             let case = format!("faults {chosen:03b}, powered {powered}, homed {homed}");
             for (index, (call, absolute, unhindered)) in moves.into_iter().enumerate() {
-                let reason = |refused: bool| {
+                let reason = |powered: bool| {
                     if !powered {
                         Err(RailError::PoweredOff)
-                    } else if refused {
+                    } else if refuse {
                         Err(RailError::MoveRefused)
                     } else if absolute && !homed {
                         Err(RailError::NotHomed)
@@ -786,23 +786,14 @@ fn faults_combine_without_panic() {
                 let first = if silent {
                     Err(RailError::NoAnswer)
                 } else {
-                    reason(refuse)
+                    reason(powered)
                 };
                 assert_eq!(call(&rail), first, "{case}, move {index}");
                 // A call that did not get as far as the refusal leaves it set.
                 if silent || !powered {
                     rail.clear_fault(RailFault::NoAnswer);
                     rail.power_on().unwrap();
-                    let then = if refuse {
-                        Err(RailError::MoveRefused)
-                    } else if absolute && !homed {
-                        Err(RailError::NotHomed)
-                    } else if stuck {
-                        Ok(())
-                    } else {
-                        unhindered
-                    };
-                    assert_eq!(call(&rail), then, "{case}, move {index}, again");
+                    assert_eq!(call(&rail), reason(true), "{case}, move {index}, again");
                 }
             }
             let rail = prepared();
