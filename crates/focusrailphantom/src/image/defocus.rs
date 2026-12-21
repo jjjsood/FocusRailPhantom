@@ -2,6 +2,8 @@
 //! Thin-lens defocus of a sharp picture with a depth for every pixel, as
 //! layers of like blur composited from far to near.
 
+use std::collections::BTreeSet;
+
 /// The widest disc summed directly; a wider one is blurred on a coarser level.
 const MAX_DISC_PX: f32 = 32.0;
 
@@ -35,9 +37,7 @@ pub(super) fn render(
         .iter()
         .map(|&rho| band(diameter(rho)))
         .collect();
-    let mut order = bands.clone();
-    order.sort_unstable();
-    order.dedup();
+    let order: BTreeSet<i32> = bands.iter().copied().collect();
 
     let mut out = vec![[0.0; 3]; width * height];
     // The signed diameter grows with distance: the largest band is farthest.
@@ -63,7 +63,7 @@ pub(super) fn render(
         // The layer goes on under nearer ones, its colour carried on: the
         // farthest under all of them, to leave no gap, any other only as far as
         // its blur needs.
-        let reach = if layer_band == order[order.len() - 1] {
+        let reach = if Some(&layer_band) == order.last() {
             f32::INFINITY
         } else {
             diameter / 2.0 + 1.0
@@ -164,7 +164,13 @@ pub(super) fn bilinear<const N: usize>(
     })
 }
 
+/// The pixel positions of a picture, row by row from the top.
+pub(super) fn positions(width: usize, height: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..height).flat_map(move |y| (0..width).map(move |x| (x, y)))
+}
+
 /// Premultiplied colour and coverage.
+#[derive(Clone)]
 struct Image {
     width: usize,
     height: usize,
@@ -180,8 +186,7 @@ impl Image {
         height: usize,
         from: impl Fn(f32, f32) -> (f32, f32),
     ) -> Image {
-        let px = (0..height)
-            .flat_map(|y| (0..width).map(move |x| (x, y)))
+        let px = positions(width, height)
             .map(|(x, y)| {
                 let (sx, sy) = from(x as f32, y as f32);
                 bilinear(&self.px, self.width, self.height, sx, sy)
@@ -194,8 +199,7 @@ impl Image {
     /// an odd size counting twice.
     fn halve(&self) -> Image {
         let (width, height) = (self.width.div_ceil(2), self.height.div_ceil(2));
-        let px = (0..height)
-            .flat_map(|y| (0..width).map(move |x| (x, y)))
+        let px = positions(width, height)
             .map(|(x, y)| {
                 let x1 = (2 * x + 1).min(self.width - 1);
                 let top = 2 * y * self.width;
@@ -219,11 +223,7 @@ impl Image {
 /// those pixels by averaging them over ever coarser blocks. `own` covers at
 /// least one pixel.
 fn push_pull(own: &Image) -> Image {
-    let mut filled = Image {
-        width: own.width,
-        height: own.height,
-        px: own.px.clone(),
-    };
+    let mut filled = own.clone();
     if own.px.iter().all(|px| px[3] > 0.0) {
         return filled;
     }

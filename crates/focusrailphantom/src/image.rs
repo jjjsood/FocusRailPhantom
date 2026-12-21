@@ -1,41 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The photo a camera on a focus rail takes of a scene.
-//!
-//! A [`Scene`] is a sharp picture with a depth for every pixel, seen from the
-//! rail's reference position. Its lens and framing are fixed; a [`Shot`] picks
-//! where the camera stands, the f-number and how much it shakes.
-//!
-//! # Geometry
-//!
-//! A rail offset moves the camera along its view axis, positive towards the
-//! subject, with its focus distance `s` unchanged. A point at reference depth
-//! `z` then lies `d = z - offset` away, is magnified by `z / d` about the image
-//! centre and blurs over `(F / Nw) * F * |1/s - 1/d|` on the sensor. `F` is the
-//! scene's focal length (the distance of its image plane), and `Nw = N * (1 +
-//! F / s)` the working f-number of a lens marked `N`. A point is therefore
-//! sharpest at offset `z - s`. Offsets reach as far as the sharp plane stays
-//! between the nearest and the farthest surface of the scene.
-//!
-//! # Shake
-//!
-//! A shaking camera smears the defocused photo along a line whose length is
-//! the shake at the scene's magnification `F / s`. A smear of half a pixel or
-//! less leaves the photo untouched.
-//!
-//! # Pixels
-//!
-//! Linear light, RGB as `f32`, 1.0 = full scale, rows from the top. The same
-//! scene and shot give the same pixels.
-//!
-//! # Accuracy
-//!
-//! Against path-traced thin-lens pictures of the shipped scene at rail offsets
-//! of -1.67, 0 and +1.67 mm, a photo is closer to the picture of its own
-//! position than to those 0.83 mm before and after it. The mean absolute
-//! difference, 48 px in from the edges, is 0.0048 to 0.0057 against 0.010 to
-//! 0.014 at f/8, and 0.0081 to 0.0093 against 0.013 to 0.017 at f/4. Nearer the
-//! edges the blur reaches beyond the scene's picture, whose edge pixels stand in
-//! for it.
+//! The photo a camera on a focus rail takes of a [`Scene`]. A rail offset `o`
+//! moves it towards the subject at an unchanged focus distance `s`: a point at
+//! reference depth `z` lies `d = z - o` away, is magnified by `z / d` about the
+//! image centre, is sharpest at `o = z - s` and blurs on the sensor over
+//! `F² / (N (1 + F / s)) * |1/s - 1/d|` (focal length `F`, marked f-number `N`).
 
 mod defocus;
 #[cfg(test)]
@@ -50,7 +18,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use defocus::bilinear;
+use defocus::{bilinear, positions};
 
 /// The marked f-numbers a lens can be set to.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -215,7 +183,8 @@ impl fmt::Display for SceneError {
 
 impl Error for SceneError {}
 
-/// A scene a camera on the rail looks at.
+/// A sharp picture with a depth for every pixel, seen from the rail's
+/// reference position through a fixed lens and framing.
 #[derive(Debug)]
 pub struct Scene {
     width: usize,
@@ -223,6 +192,7 @@ pub struct Scene {
     rgb: Vec<[f32; 3]>,
     /// 1/mm, 0 for infinitely far.
     inverse_depth: Vec<f32>,
+    /// Also the distance of the image plane.
     focal_mm: f64,
     sensor_width_mm: f64,
     focus_m: f64,
@@ -340,7 +310,11 @@ impl Scene {
     }
 
     /// The photo of `shot` through a lens of `optics`, at the scene's
-    /// resolution.
+    /// resolution; the same arguments give the same pixels. The sharp plane
+    /// stays between the nearest and the farthest surface. A shake smears the
+    /// defocused photo along a line as long as the shake at the magnification
+    /// `F / s`; half a pixel or less changes nothing. Blur reaching past the
+    /// scene's picture repeats its edge pixels.
     pub fn photo(&self, optics: &Optics, shot: &Shot) -> Result<Photo, PhotoError> {
         optics.validate()?;
         let Shot {
@@ -431,9 +405,9 @@ fn smear(
             ((along * cos) as f32, (along * sin) as f32)
         })
         .collect();
-    (0..height)
-        .flat_map(|y| (0..width).map(move |x| (x as f32, y as f32)))
+    positions(width, height)
         .map(|(x, y)| {
+            let (x, y) = (x as f32, y as f32);
             let mut sum = [0.0; 3];
             for &(dx, dy) in &shifts {
                 let copy = bilinear(&rgb, width, height, x + dx, y + dy);

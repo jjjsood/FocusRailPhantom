@@ -33,9 +33,10 @@ fn noise(x: usize, y: usize) -> f32 {
 /// lie 4 mm before and behind the focus, which sets the travel; between them,
 /// `depth` gives each column its plane.
 fn scene(grey: impl Fn(usize, usize) -> f32, depth: impl Fn(usize) -> f32) -> Scene {
-    let pixels = || (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y)));
-    let rgb = pixels().map(|(x, y)| [grey(x, y); 3]).collect();
-    let depth_m: Vec<f32> = pixels()
+    let rgb = positions(WIDTH, HEIGHT)
+        .map(|(x, y)| [grey(x, y); 3])
+        .collect();
+    let depth_m: Vec<f32> = positions(WIDTH, HEIGHT)
         .map(|(x, y)| match y {
             0 => FOCUS_M - 0.004,
             y if y == HEIGHT - 1 => FOCUS_M + 0.004,
@@ -145,6 +146,10 @@ fn interior_difference(photo: &Photo, reference: &[[f32; 3]]) -> f64 {
     sum / count as f64
 }
 
+/// Against path-traced thin-lens pictures at rail offsets of -1.67, 0 and
+/// +1.67 mm, the mean absolute difference 48 px in from the edges is 0.0048 to
+/// 0.0057 at f/8 (0.010 to 0.014 to the pictures 0.83 mm before and after) and
+/// 0.0081 to 0.0093 at f/4 (0.013 to 0.017).
 #[test]
 fn matches_thin_lens_references() {
     let dir = shipped();
@@ -200,11 +205,10 @@ fn an_unrelated_surface_stays_out_of_a_silhouette() {
     // bright patch at a depth between the two.
     let square = |x: usize, y: usize| (30..70).contains(&x) && (28..68).contains(&y);
     let patch = |x: usize, y: usize| (130..150).contains(&x) && (38..58).contains(&y);
-    let pixels = || (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y)));
-    let rgb = pixels()
+    let rgb = positions(WIDTH, HEIGHT)
         .map(|(x, y)| [if patch(x, y) { 0.9 } else { 0.1 }; 3])
         .collect();
-    let depth_m: Vec<f32> = pixels()
+    let depth_m: Vec<f32> = positions(WIDTH, HEIGHT)
         .map(|(x, y)| match () {
             () if y == 0 => FOCUS_M - 0.004,
             () if square(x, y) => FOCUS_M,
@@ -215,7 +219,7 @@ fn an_unrelated_surface_stays_out_of_a_silhouette() {
     let scene = Scene::new(WIDTH, HEIGHT, rgb, &depth_m, 100.0, 4.0, f64::from(FOCUS_M));
 
     let taken = photo(&scene, settled(0, 2.8));
-    let brightest = pixels()
+    let brightest = positions(WIDTH, HEIGHT)
         .filter(|&(x, _)| x < 100)
         .map(|(x, y)| taken.rgb[3 * (y * WIDTH + x)])
         .fold(0.0, f32::max);
@@ -350,14 +354,9 @@ fn write_png(path: &Path, width: u32, height: u32, depth: png::BitDepth) {
     let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(depth);
-    let bytes = if depth == png::BitDepth::Sixteen {
-        6
-    } else {
-        3
-    };
     let mut writer = encoder.write_header().expect("PNG header");
     writer
-        .write_image_data(&vec![0; (width * height) as usize * bytes])
+        .write_image_data(&vec![0; (width * height) as usize * 3 * depth as usize / 8])
         .expect("PNG data");
 }
 
