@@ -1,0 +1,11 @@
+Image data rendered from these 3D assets:
+
+This work is based on "Cicindela campestris" (https://sketchfab.com/3d-models/cicindela-campestris-b13a625c2e3b4b6aa26a27711a0cac39) by Digital Archive of Natural History (DiNArDa) (https://sketchfab.com/disc3d) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+
+Rock Moss Set 01 by Kless Gyzen, Poly Haven, CC0
+
+Kloofendal Overcast (Pure Sky) by Greg Zaal, Poly Haven, CC0
+
+Changes: the assets were placed, scaled and lit in one scene and rendered with Blender 5.2.5 LTS
+at 960 x 640 pixels in a new framing; the renders are stored as 16-bit PNG colour and
+32-bit float depth.

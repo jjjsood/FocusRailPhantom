@@ -7,6 +7,10 @@ stacking software without the hardware. It imitates no real device.
 
 GPL-3.0-only, see [LICENSE](LICENSE).
 
+The scene data under `crates/focusrailphantom/scenes/` is not code and is not
+under the GPL: each scene folder states its own licence in `LICENSE` and credits
+its assets in `ATTRIBUTION.txt`.
+
 ## Checks
 
 `tools/check-all.sh` runs format, lints, tests and the dependency licence check
