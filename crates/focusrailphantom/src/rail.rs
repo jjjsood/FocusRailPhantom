@@ -107,6 +107,10 @@ pub enum RailError {
     Stopped,
     /// The target lies beyond an end stop: the carriage is at it.
     EndStop(Side),
+    /// The rail refused this one move, by [`RailFault::RefuseMove`].
+    MoveRefused,
+    /// The rail answers no command, by [`RailFault::NoAnswer`].
+    NoAnswer,
 }
 
 impl fmt::Display for RailError {
@@ -118,6 +122,8 @@ impl fmt::Display for RailError {
             Self::Stopped => "the move was stopped",
             Self::EndStop(Side::Low) => "the move ran into the low end stop",
             Self::EndStop(Side::High) => "the move ran into the high end stop",
+            Self::MoveRefused => "the rail refused the move",
+            Self::NoAnswer => "the rail does not answer",
         })
     }
 }
@@ -129,6 +135,18 @@ impl Error for RailError {}
 pub enum Side {
     Low,
     High,
+}
+
+/// A failure that a caller sets on a rail and clears again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailFault {
+    /// The next move is refused and nothing moves; the fault then clears itself.
+    RefuseMove,
+    /// Every move reports success and nothing moves, until the fault is cleared.
+    StuckAxis,
+    /// Every move and stop reports [`RailError::NoAnswer`], until the fault is
+    /// cleared. The power switch works as before and does not clear it.
+    NoAnswer,
 }
 
 /// What the motor is doing.
@@ -234,6 +252,20 @@ struct State {
     power_cuts: u64,
     /// When the motor last came to a halt.
     halted: Option<Duration>,
+    refuse_move: bool,
+    stuck_axis: bool,
+    no_answer: bool,
+}
+
+impl State {
+    /// `otherwise`, unless the rail does not answer.
+    fn reason(&self, otherwise: RailError) -> RailError {
+        if self.no_answer {
+            RailError::NoAnswer
+        } else {
+            otherwise
+        }
+    }
 }
 
 /// A simulated macro focus rail on the clock `C`.
@@ -261,6 +293,9 @@ impl<C: Clock> Rail<C> {
                 homed: true,
                 power_cuts: 0,
                 halted: None,
+                refuse_move: false,
+                stuck_axis: false,
+                no_answer: false,
             }),
             wake: Condvar::new(),
         })
@@ -305,6 +340,10 @@ impl<C: Clock> Rail<C> {
 
     /// Moves to the whole microstep nearest to `target_nm`, and returns when the
     /// rail is there.
+    ///
+    /// The first that applies is returned: [`RailError::NoAnswer`], then
+    /// `PoweredOff`, `Busy`, `MoveRefused` (which clears that fault),
+    /// `NotHomed`, success without motion on a stuck axis, and `EndStop`.
     pub fn move_to(&self, target_nm: i64) -> Result<(), RailError> {
         let state = self.idle()?;
         if !state.homed {
@@ -313,7 +352,9 @@ impl<C: Clock> Rail<C> {
         self.travel(state, nearest_step(target_nm, self.params.step_nm))
     }
 
-    /// Moves by the whole number of microsteps nearest to `delta_nm`.
+    /// Moves by the whole number of microsteps nearest to `delta_nm`. Reasons
+    /// against it are reported in the order of [`move_to`](Self::move_to),
+    /// without [`NotHomed`](RailError::NotHomed).
     pub fn move_by(&self, delta_nm: i64) -> Result<(), RailError> {
         let state = self.idle()?;
         let delta = nearest_step(delta_nm, self.params.step_nm);
@@ -322,18 +363,29 @@ impl<C: Clock> Rail<C> {
     }
 
     /// Drives to the low end stop, after which the counted position is known
-    /// again.
+    /// again. Reasons against it are reported in the order of
+    /// [`move_to`](Self::move_to), without [`NotHomed`](RailError::NotHomed).
     pub fn home(&self) -> Result<(), RailError> {
         let state = self.idle()?;
+        if state.stuck_axis {
+            return Ok(());
+        }
         let (low, _) = self.params.step_range();
-        self.run(state, low)?.homed = true;
+        let mut state = self.run(state, low)?;
+        state.homed = true;
+        if state.no_answer {
+            return Err(RailError::NoAnswer);
+        }
         Ok(())
     }
 
     /// Ends a running move after a deceleration ramp, from any thread. With no
-    /// move running it does nothing.
+    /// move running it does nothing. A rail that does not answer keeps moving.
     pub fn stop(&self) -> Result<(), RailError> {
         let mut state = self.lock();
+        if state.no_answer {
+            return Err(RailError::NoAnswer);
+        }
         let now = self.clock.now();
         if let Some(profile) = state.active.filter(|p| now < p.end) {
             state.active = Some(profile.stopped_at(&self.params, now));
@@ -367,13 +419,39 @@ impl<C: Clock> Rail<C> {
         Ok(())
     }
 
+    /// Sets `fault`; on a rail that has it already, this changes nothing. A move
+    /// that is under way when [`NoAnswer`](RailFault::NoAnswer) is set runs to
+    /// its end, and its call returns [`RailError::NoAnswer`] if the fault is
+    /// still set then.
+    pub fn set_fault(&self, fault: RailFault) {
+        self.switch_fault(fault, true);
+    }
+
+    /// Clears `fault`; on a rail without it, this changes nothing.
+    pub fn clear_fault(&self, fault: RailFault) {
+        self.switch_fault(fault, false);
+    }
+
+    fn switch_fault(&self, fault: RailFault, set: bool) {
+        let mut state = self.lock();
+        *match fault {
+            RailFault::RefuseMove => &mut state.refuse_move,
+            RailFault::StuckAxis => &mut state.stuck_axis,
+            RailFault::NoAnswer => &mut state.no_answer,
+        } = set;
+    }
+
     /// The state of a rail that can take a move.
     fn idle(&self) -> Result<MutexGuard<'_, State>, RailError> {
-        let state = self.lock();
-        if !state.powered {
+        let mut state = self.lock();
+        if state.no_answer {
+            Err(RailError::NoAnswer)
+        } else if !state.powered {
             Err(RailError::PoweredOff)
         } else if state.active.is_some() {
             Err(RailError::Busy)
+        } else if std::mem::take(&mut state.refuse_move) {
+            Err(RailError::MoveRefused)
         } else {
             Ok(state)
         }
@@ -389,8 +467,12 @@ impl<C: Clock> Rail<C> {
         state.active = None;
     }
 
-    /// Takes the motor to `target_steps`, or as far as the end stops allow.
+    /// Takes the motor to `target_steps`, or as far as the end stops allow. A
+    /// stuck axis stays where it is.
     fn travel(&self, state: MutexGuard<'_, State>, target_steps: i64) -> Result<(), RailError> {
+        if state.stuck_axis {
+            return Ok(());
+        }
         let (low, high) = self.params.step_range();
         let cut = if target_steps < low {
             Some(Side::Low)
@@ -399,7 +481,10 @@ impl<C: Clock> Rail<C> {
         } else {
             None
         };
-        drop(self.run(state, target_steps.clamp(low, high))?);
+        let state = self.run(state, target_steps.clamp(low, high))?;
+        if state.no_answer {
+            return Err(RailError::NoAnswer);
+        }
         cut.map_or(Ok(()), |side| Err(RailError::EndStop(side)))
     }
 
@@ -423,14 +508,14 @@ impl<C: Clock> Rail<C> {
             if self.clock.now() >= profile.end {
                 self.halt_at(&mut state, profile.from_steps + profile.steps, profile.end);
                 return if profile.stopped {
-                    Err(RailError::Stopped)
+                    Err(state.reason(RailError::Stopped))
                 } else {
                     Ok(state)
                 };
             }
             state = self.clock.wait_until(state, &self.wake, profile.end);
             if state.power_cuts != cuts {
-                return Err(RailError::PoweredOff);
+                return Err(state.reason(RailError::PoweredOff));
             }
         }
     }

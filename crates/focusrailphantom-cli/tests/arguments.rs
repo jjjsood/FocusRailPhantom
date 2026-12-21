@@ -154,6 +154,10 @@ fn help_and_readme_name_what_ships_and_the_exit_codes() {
         "--card-free <SHOTS>",
         "[default: the camera profile's card]",
         "--not-homed",
+        "--refuse-move",
+        "--misfire",
+        "--no-answer",
+        "--stuck-axis",
         "--power-cut-before <SHOT>",
         "[default: no cut]",
         "--out <DIR>",
@@ -179,10 +183,17 @@ fn help_and_readme_name_what_ships_and_the_exit_codes() {
         (4, "the card is full"),
         (5, "the battery is empty"),
         (6, "the rail's position is lost"),
+        (7, "the rail refused a move"),
+        (8, "the trigger failed"),
+        (9, "the rail or the camera does not answer"),
+        (10, "the rail did not reach the commanded position"),
     ] {
         let line = format!("  {code}  {meaning}");
         assert!(help.contains(&line), "--help lacks {line}: {help}");
         let row = format!("| {code} | {meaning} |");
         assert!(readme.contains(&row), "the README lacks {row}");
+    }
+    for flag in ["--refuse-move", "--misfire", "--no-answer", "--stuck-axis"] {
+        assert!(readme.contains(flag), "the README lacks {flag}");
     }
 }

@@ -123,6 +123,16 @@ pub enum Refusal {
     BatteryEmpty,
 }
 
+/// A failure that a caller sets on a camera and clears again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraFault {
+    /// The next fire that would take a shot takes none; the fault then clears
+    /// itself.
+    Misfire,
+    /// Every fire reports [`FireError::NoAnswer`], until the fault is cleared.
+    NoAnswer,
+}
+
 /// A fire that took no shot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FireError {
@@ -132,6 +142,10 @@ pub enum FireError {
         reason: Wait,
     },
     Refused(Refusal),
+    /// The trigger failed, by [`CameraFault::Misfire`].
+    Misfire,
+    /// The camera answers no fire, by [`CameraFault::NoAnswer`].
+    NoAnswer,
 }
 
 impl fmt::Display for FireError {
@@ -148,6 +162,8 @@ impl fmt::Display for FireError {
             }
             Self::Refused(Refusal::CardFull) => f.write_str("the card is full"),
             Self::Refused(Refusal::BatteryEmpty) => f.write_str("the battery is empty"),
+            Self::Misfire => f.write_str("the trigger failed and no shot was taken"),
+            Self::NoAnswer => f.write_str("the camera does not answer"),
         }
     }
 }
@@ -172,6 +188,8 @@ struct State {
     /// The charge left at `settled`.
     battery: f64,
     settled: Duration,
+    misfire: bool,
+    no_answer: bool,
 }
 
 /// A simulated still camera on the clock `C`.
@@ -197,6 +215,8 @@ impl<C: Clock> Camera<C> {
             taken: 0,
             battery: params.battery_capacity,
             settled: now,
+            misfire: false,
+            no_answer: false,
         };
         Ok(Self {
             params,
@@ -207,8 +227,17 @@ impl<C: Clock> Camera<C> {
     }
 
     /// Takes a shot, or says why not. It never waits.
+    ///
+    /// Of several reasons against a shot the first of these is reported:
+    /// [`NoAnswer`](FireError::NoAnswer), an empty battery, a full card, a wait
+    /// ([`NotReady`](FireError::NotReady)) and [`Misfire`](FireError::Misfire).
+    /// A misfire clears itself only in the fire that reports it, and costs no
+    /// charge, card space or time.
     pub fn fire(&self) -> Result<Capture, FireError> {
         let (mut state, now) = self.settle();
+        if state.no_answer {
+            return Err(FireError::NoAnswer);
+        }
         if state.battery <= 0.0 || state.battery < self.params.drain_per_shot {
             return Err(FireError::Refused(Refusal::BatteryEmpty));
         }
@@ -236,6 +265,9 @@ impl<C: Clock> Camera<C> {
         if let Some((until, reason)) = pending.max_by_key(|&(until, _)| until) {
             return Err(FireError::NotReady { until, reason });
         }
+        if std::mem::take(&mut state.misfire) {
+            return Err(FireError::Misfire);
+        }
         let start = now.saturating_add(self.timing.lag);
         let end = start.saturating_add(self.timing.exposure);
         state.exposure_end = end;
@@ -254,6 +286,24 @@ impl<C: Clock> Camera<C> {
         })
     }
 
+    /// Sets `fault`; on a camera that has it already, this changes nothing.
+    pub fn set_fault(&self, fault: CameraFault) {
+        self.switch_fault(fault, true);
+    }
+
+    /// Clears `fault`; on a camera without it, this changes nothing.
+    pub fn clear_fault(&self, fault: CameraFault) {
+        self.switch_fault(fault, false);
+    }
+
+    fn switch_fault(&self, fault: CameraFault, set: bool) {
+        let mut state = self.lock();
+        *match fault {
+            CameraFault::Misfire => &mut state.misfire,
+            CameraFault::NoAnswer => &mut state.no_answer,
+        } = set;
+    }
+
     /// The charge left at this instant.
     pub fn battery(&self) -> f64 {
         self.settle().0.battery
@@ -261,10 +311,7 @@ impl<C: Clock> Camera<C> {
 
     /// The state brought up to this instant.
     fn settle(&self) -> (MutexGuard<'_, State>, Duration) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("no holder of the camera state panics");
+        let mut state = self.lock();
         let now = self.clock.now();
         while state.writing.front().is_some_and(|&landing| landing <= now) {
             state.writing.pop_front();
@@ -277,6 +324,12 @@ impl<C: Clock> Camera<C> {
         state.battery = (state.battery - drained).max(0.0);
         state.settled = now;
         (state, now)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .expect("no holder of the camera state panics")
     }
 
     /// The camera is asleep after this instant unless something happens first.

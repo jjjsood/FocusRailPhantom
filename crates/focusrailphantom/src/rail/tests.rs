@@ -560,3 +560,325 @@ fn target_rounds_to_nearest_microstep() {
         );
     }
 }
+
+type Call = fn(&Rail<VirtualClock>) -> Result<(), RailError>;
+
+/// Everything a caller can read off a rail at rest, and the time.
+fn readings<C: Clock>(rail: &Rail<C>, clock: &C) -> (Option<i64>, i64, u64, Duration) {
+    let (counted, carriage) = positions(rail);
+    let settling = rail.residual_amplitude_nm().to_bits();
+    (counted, carriage, settling, clock.now())
+}
+
+/// A rail of 7 nm steps that has just reversed: the carriage, at 4953 nm, is
+/// behind the motor at 4977 nm.
+fn reversed_rail() -> (Rail<VirtualClock>, Arc<VirtualClock>) {
+    let (rail, clock) = rail(RailParams {
+        step_nm: 7,
+        backlash_nm: 45,
+        ..params()
+    });
+    rail.move_to(5_000).unwrap();
+    rail.move_by(-21).unwrap();
+    clock.advance(Duration::from_millis(37));
+    assert_eq!(positions(&rail), (Some(4_977), 4_953));
+    (rail, clock)
+}
+
+#[test]
+fn a_refused_move_leaves_the_rail_in_place() {
+    // Each kind of move and the position it goes to.
+    let cases: [(Call, i64); 3] = [
+        (|r| r.move_to(700), 700),
+        (|r| r.move_by(70), 5_047),
+        (|r| r.home(), -994),
+    ];
+    for (call, reached) in cases {
+        let (rail, clock) = reversed_rail();
+        let before = readings(&rail, &*clock);
+        rail.set_fault(RailFault::RefuseMove);
+        assert_eq!(call(&rail), Err(RailError::MoveRefused), "{reached}");
+        assert_eq!(readings(&rail, &*clock), before, "{reached}");
+        assert_eq!(call(&rail), Ok(()), "{reached}");
+        assert_eq!(rail.counted_position_nm(), Some(reached));
+
+        let (rail, _) = reversed_rail();
+        rail.set_fault(RailFault::RefuseMove);
+        rail.clear_fault(RailFault::RefuseMove);
+        assert_eq!(call(&rail), Ok(()), "{reached}, cleared");
+        assert_eq!(rail.counted_position_nm(), Some(reached));
+    }
+    assert_eq!(
+        RailError::MoveRefused.to_string(),
+        "the rail refused the move"
+    );
+}
+
+#[test]
+fn a_stuck_axis_reports_success_without_moving() {
+    let (rail, clock) = reversed_rail();
+    rail.set_fault(RailFault::StuckAxis);
+    let before = readings(&rail, &*clock);
+    let moves: [Call; 4] = [
+        |r| r.move_to(700),
+        |r| r.move_to(i64::MAX),
+        |r| r.move_by(70),
+        |r| r.home(),
+    ];
+    for call in moves.into_iter().chain(moves) {
+        assert_eq!(call(&rail), Ok(()));
+        assert_eq!(readings(&rail, &*clock), before);
+    }
+
+    // A lost position stays lost.
+    rail.power_off().unwrap();
+    rail.power_on().unwrap();
+    let before = readings(&rail, &*clock);
+    assert_eq!(rail.move_by(70), Ok(()));
+    assert_eq!(rail.home(), Ok(()));
+    assert_eq!(readings(&rail, &*clock), before);
+    assert_eq!(rail.counted_position_nm(), None);
+
+    rail.clear_fault(RailFault::StuckAxis);
+    assert_eq!(rail.home(), Ok(()));
+    assert_eq!(rail.move_to(700), Ok(()));
+    assert_eq!(rail.counted_position_nm(), Some(700));
+}
+
+#[test]
+fn a_device_that_does_not_answer_refuses_every_call() {
+    let p = RailParams {
+        backlash_nm: 35,
+        ..params()
+    };
+    let silent = Err(RailError::NoAnswer);
+    let (rail, clock) = self::rail(p);
+    rail.move_to(5_000).unwrap();
+    rail.set_fault(RailFault::NoAnswer);
+    let before = readings(&rail, &*clock);
+    let calls: [Call; 4] = [
+        |r| r.move_to(0),
+        |r| r.move_by(10),
+        |r| r.home(),
+        |r| r.stop(),
+    ];
+    for call in calls.into_iter().chain(calls) {
+        assert_eq!(call(&rail), silent);
+    }
+    assert_eq!(readings(&rail, &*clock), before);
+    rail.clear_fault(RailFault::NoAnswer);
+    assert_eq!(readings(&rail, &*clock), before);
+    assert_eq!(rail.move_to(0), Ok(()));
+
+    // The power switch acts as ever and does not end the silence.
+    rail.set_fault(RailFault::NoAnswer);
+    assert_eq!(rail.power_off(), Ok(()));
+    assert_eq!(rail.power_off(), Err(RailError::PoweredOff));
+    assert_eq!(rail.power_on(), Ok(()));
+    assert_eq!(rail.home(), silent);
+    rail.clear_fault(RailFault::NoAnswer);
+    assert_eq!(rail.move_to(0), Err(RailError::NotHomed));
+
+    // A move under way runs to its end, which the rail does not report.
+    let (rail, clock, handle) = under_way(p, 5_000_000);
+    clock.set(1.0);
+    rail.set_fault(RailFault::NoAnswer);
+    assert_eq!(rail.stop(), silent);
+    clock.set(2.0);
+    assert_eq!(rail.motion().phase, Phase::Cruising);
+    clock.set(10.0);
+    assert_eq!(handle.join().unwrap(), silent);
+    assert_eq!(rail.counted_position_nm(), Some(5_000_000));
+
+    // So does a homing, after which the position is known.
+    rail.clear_fault(RailFault::NoAnswer);
+    rail.power_off().unwrap();
+    rail.power_on().unwrap();
+    let homer = rail.clone();
+    let handle = thread::spawn(move || homer.home());
+    while rail.motion().phase == Phase::Idle {
+        assert!(!handle.is_finished(), "the move ended before time passed");
+        thread::yield_now();
+    }
+    rail.set_fault(RailFault::NoAnswer);
+    clock.set(30.0);
+    assert_eq!(handle.join().unwrap(), silent);
+    assert_eq!(rail.counted_position_nm(), Some(-1_000));
+
+    // A move that was stopped, or whose power is cut, reports the silence too.
+    let (rail, clock, handle) = under_way(p, 5_000_000);
+    clock.set(1.0);
+    rail.stop().unwrap();
+    rail.set_fault(RailFault::NoAnswer);
+    clock.set(10.0);
+    assert_eq!(handle.join().unwrap(), silent);
+
+    let (rail, _, handle) = under_way(p, 5_000_000);
+    rail.set_fault(RailFault::NoAnswer);
+    rail.power_off().unwrap();
+    assert_eq!(handle.join().unwrap(), silent);
+}
+
+#[test]
+fn faults_combine_without_panic() {
+    // Each move, whether it needs a known position, and what stands in its way
+    // on a rail that has no fault.
+    let moves: [(Call, bool, Result<(), RailError>); 5] = [
+        (|r| r.move_to(700), true, Ok(())),
+        (
+            |r| r.move_to(i64::MAX),
+            true,
+            Err(RailError::EndStop(Side::High)),
+        ),
+        (|r| r.move_by(70), false, Ok(())),
+        (
+            |r| r.move_by(i64::MIN),
+            false,
+            Err(RailError::EndStop(Side::Low)),
+        ),
+        (|r| r.home(), false, Ok(())),
+    ];
+    let faults = [
+        RailFault::RefuseMove,
+        RailFault::StuckAxis,
+        RailFault::NoAnswer,
+    ];
+    let states = [(true, true), (true, false), (false, false)];
+    for chosen in 0..1_u8 << faults.len() {
+        let [refuse, stuck, silent] = [0, 1, 2].map(|bit| chosen & (1 << bit) != 0);
+        for (powered, homed) in states {
+            let prepared = || {
+                let (rail, _) = rail(params());
+                if !homed {
+                    rail.power_off().unwrap();
+                }
+                if powered {
+                    rail.power_on().unwrap();
+                }
+                for (fault, set) in faults.into_iter().zip([refuse, stuck, silent]) {
+                    // Twice over, to the same end as once.
+                    for _ in 0..2 {
+                        if set {
+                            rail.set_fault(fault);
+                        } else {
+                            rail.clear_fault(fault);
+                        }
+                    }
+                }
+                rail
+            };
+            let case = format!("faults {chosen:03b}, powered {powered}, homed {homed}");
+            for (index, (call, absolute, unhindered)) in moves.into_iter().enumerate() {
+                let reason = |refused: bool| {
+                    if !powered {
+                        Err(RailError::PoweredOff)
+                    } else if refused {
+                        Err(RailError::MoveRefused)
+                    } else if absolute && !homed {
+                        Err(RailError::NotHomed)
+                    } else if stuck {
+                        Ok(())
+                    } else {
+                        unhindered
+                    }
+                };
+                let rail = prepared();
+                let first = if silent {
+                    Err(RailError::NoAnswer)
+                } else {
+                    reason(refuse)
+                };
+                assert_eq!(call(&rail), first, "{case}, move {index}");
+                // A call that did not get as far as the refusal leaves it set.
+                if silent || !powered {
+                    rail.clear_fault(RailFault::NoAnswer);
+                    rail.power_on().unwrap();
+                    let then = if refuse {
+                        Err(RailError::MoveRefused)
+                    } else if absolute && !homed {
+                        Err(RailError::NotHomed)
+                    } else if stuck {
+                        Ok(())
+                    } else {
+                        unhindered
+                    };
+                    assert_eq!(call(&rail), then, "{case}, move {index}, again");
+                }
+            }
+            let rail = prepared();
+            let stopped = if silent {
+                Err(RailError::NoAnswer)
+            } else {
+                Ok(())
+            };
+            assert_eq!(rail.stop(), stopped, "{case}");
+            let cut = if powered {
+                Ok(())
+            } else {
+                Err(RailError::PoweredOff)
+            };
+            assert_eq!(rail.power_off(), cut, "{case}");
+            assert_eq!(rail.power_on(), Ok(()), "{case}");
+        }
+    }
+
+    // A running move: silence comes before busy, busy before the refusal.
+    let (rail, clock, handle) = under_way(params(), 5_000_000);
+    rail.set_fault(RailFault::RefuseMove);
+    rail.set_fault(RailFault::StuckAxis);
+    assert_eq!(rail.move_to(0), Err(RailError::Busy));
+    rail.set_fault(RailFault::NoAnswer);
+    assert_eq!(rail.move_to(0), Err(RailError::NoAnswer));
+    rail.clear_fault(RailFault::NoAnswer);
+    clock.set(10.0);
+    handle.join().unwrap().unwrap();
+    assert_eq!(rail.move_to(0), Err(RailError::MoveRefused));
+}
+
+#[test]
+fn same_calls_with_faults_give_the_same_run() {
+    fn set(rail: &Rail<VirtualClock>, fault: RailFault) -> Result<(), RailError> {
+        rail.set_fault(fault);
+        Ok(())
+    }
+    fn clear(rail: &Rail<VirtualClock>, fault: RailFault) -> Result<(), RailError> {
+        rail.clear_fault(fault);
+        Ok(())
+    }
+    let calls: [Call; 14] = [
+        |r| r.move_to(1_234_567),
+        |r| set(r, RailFault::RefuseMove),
+        |r| r.move_by(-333),
+        |r| r.move_by(-333),
+        |r| set(r, RailFault::StuckAxis),
+        |r| r.move_to(i64::MAX),
+        |r| clear(r, RailFault::StuckAxis),
+        |r| set(r, RailFault::NoAnswer),
+        |r| r.home(),
+        |r| r.power_off(),
+        |r| r.power_on(),
+        |r| clear(r, RailFault::NoAnswer),
+        |r| r.home(),
+        |r| r.move_to(77_777),
+    ];
+    let run = || {
+        let (rail, clock) = rail(RailParams {
+            step_nm: 7,
+            backlash_nm: 45,
+            ..params()
+        });
+        calls.map(|call| {
+            let outcome = call(&rail);
+            clock.advance(Duration::from_millis(37));
+            (outcome, readings(&rail, &*clock))
+        })
+    };
+    let first = run();
+    assert_eq!(first, run());
+    for reason in [RailError::MoveRefused, RailError::NoAnswer] {
+        assert!(
+            first.iter().any(|(outcome, _)| *outcome == Err(reason)),
+            "no {reason:?} in {first:?}"
+        );
+    }
+}

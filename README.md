@@ -40,6 +40,12 @@ folder.
 `--rail` and `--camera` also take the path of a TOML profile file; the shipped
 ones are under `crates/focusrailphantom/profiles/`.
 
+To test how a program takes a failure, set one when the run starts:
+`--refuse-move` (the rail refuses its first move), `--misfire` (the camera's
+first trigger fails), `--no-answer` (rail and camera do not answer) or
+`--stuck-axis` (moves report success without moving). In the library, `Rail` and
+`Camera` take the same faults with `set_fault` and `clear_fault`.
+
 A run that is refused prints one sentence; the photos and records of the earlier
 shots stay.
 
@@ -52,6 +58,10 @@ shots stay.
 | 4 | the card is full |
 | 5 | the battery is empty |
 | 6 | the rail's position is lost |
+| 7 | the rail refused a move |
+| 8 | the trigger failed |
+| 9 | the rail or the camera does not answer |
+| 10 | the rail did not reach the commanded position |
 
 ## Licence
 

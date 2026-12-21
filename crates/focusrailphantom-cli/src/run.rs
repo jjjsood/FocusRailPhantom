@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use focusrailphantom::camera::{Camera, Capture, FireError, Refusal};
+use focusrailphantom::camera::{Camera, CameraFault, Capture, FireError, Refusal};
 use focusrailphantom::clock::{Clock, VirtualClock};
 use focusrailphantom::image::{Photo, Scene, Shot};
 use focusrailphantom::profile::{CameraProfile, RailProfile};
-use focusrailphantom::rail::{Rail, RailError};
+use focusrailphantom::rail::{Rail, RailError, RailFault};
 
 /// A stack whose input has been checked. Positions are in nanometres.
 pub(crate) struct Stack {
@@ -29,6 +29,10 @@ pub(crate) struct Stack {
     pub f_number: f64,
     pub settle: Duration,
     pub not_homed: bool,
+    pub refuse_move: bool,
+    pub misfire: bool,
+    pub no_answer: bool,
+    pub stuck_axis: bool,
     /// The shot before whose move the power is cut.
     pub power_cut_before: Option<i64>,
     pub out: PathBuf,
@@ -45,9 +49,13 @@ const END_STOP: u8 = 3;
 const CARD_FULL: u8 = 4;
 const BATTERY_EMPTY: u8 = 5;
 const NOT_HOMED: u8 = 6;
+const MOVE_REFUSED: u8 = 7;
+const TRIGGER_FAILED: u8 = 8;
+const NO_ANSWER: u8 = 9;
+const NOT_REACHED: u8 = 10;
 
 /// Every exit code and what it means; 2 is the argument parser's own.
-pub(crate) const EXIT_CODES: [(u8, &str); 7] = [
+pub(crate) const EXIT_CODES: [(u8, &str); 11] = [
     (0, "the stack is complete"),
     (
         FAILED,
@@ -58,13 +66,43 @@ pub(crate) const EXIT_CODES: [(u8, &str); 7] = [
     (CARD_FULL, "the card is full"),
     (BATTERY_EMPTY, "the battery is empty"),
     (NOT_HOMED, "the rail's position is lost"),
+    (MOVE_REFUSED, "the rail refused a move"),
+    (TRIGGER_FAILED, "the trigger failed"),
+    (NO_ANSWER, "the rail or the camera does not answer"),
+    (NOT_REACHED, "the rail did not reach the commanded position"),
 ];
 
-/// The exit code of each refusal of the models.
+/// A move that reported success and left the rail elsewhere.
+#[derive(Debug)]
+struct NotReached {
+    commanded_nm: i64,
+    counted_nm: i64,
+}
+
+impl fmt::Display for NotReached {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the axis is stuck: the rail stands at {} mm after a move to {} mm",
+            crate::mm(self.counted_nm),
+            crate::mm(self.commanded_nm)
+        )
+    }
+}
+
+impl Error for NotReached {}
+
+/// The exit code of each reason that ends a run.
 fn exit_code(error: &(dyn Error + 'static)) -> u8 {
+    if error.is::<NotReached>() {
+        return NOT_REACHED;
+    }
     match (error.downcast_ref(), error.downcast_ref()) {
         (Some(RailError::EndStop(_)), _) => END_STOP,
         (Some(RailError::NotHomed), _) => NOT_HOMED,
+        (Some(RailError::MoveRefused), _) => MOVE_REFUSED,
+        (Some(RailError::NoAnswer), _) | (_, Some(FireError::NoAnswer)) => NO_ANSWER,
+        (_, Some(FireError::Misfire)) => TRIGGER_FAILED,
         (_, Some(FireError::Refused(Refusal::CardFull))) => CARD_FULL,
         (_, Some(FireError::Refused(Refusal::BatteryEmpty))) => BATTERY_EMPTY,
         _ => FAILED,
@@ -131,6 +169,23 @@ impl Run {
             rail.power_off()?;
             rail.power_on()?;
         }
+        for (set, fault) in [
+            (stack.refuse_move, RailFault::RefuseMove),
+            (stack.stuck_axis, RailFault::StuckAxis),
+            (stack.no_answer, RailFault::NoAnswer),
+        ] {
+            if set {
+                rail.set_fault(fault);
+            }
+        }
+        for (set, fault) in [
+            (stack.misfire, CameraFault::Misfire),
+            (stack.no_answer, CameraFault::NoAnswer),
+        ] {
+            if set {
+                camera.set_fault(fault);
+            }
+        }
 
         fs::create_dir_all(&stack.out).map_err(at(&stack.out))?;
         let path = stack.out.join("timing.csv");
@@ -169,6 +224,16 @@ impl Run {
         let move_start = clock.now();
         rail.move_to(commanded)?;
         let move_end = clock.now();
+        // A move can report success and leave the rail where it was.
+        let counted = rail
+            .counted_position_nm()
+            .expect("a rail that moved to a position knows where it is");
+        if counted.abs_diff(commanded) > (stack.rail.rail.step_nm / 2).unsigned_abs() {
+            return Err(Box::new(NotReached {
+                commanded_nm: commanded,
+                counted_nm: counted,
+            }));
+        }
 
         clock.advance(stack.settle);
         let capture = fire(camera, clock)?;

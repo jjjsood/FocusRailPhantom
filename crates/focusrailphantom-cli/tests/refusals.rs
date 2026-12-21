@@ -86,3 +86,41 @@ fn a_rail_that_is_not_homed_takes_no_shot() {
         "the position is unknown until the rail is homed",
     );
 }
+
+#[test]
+fn a_refused_move_ends_the_run() {
+    assert_refused(
+        "refused_move",
+        "--refuse-move",
+        7,
+        1,
+        "the rail refused the move",
+    );
+}
+
+#[test]
+fn a_misfire_ends_the_run() {
+    assert_refused(
+        "misfire",
+        "--misfire",
+        8,
+        1,
+        "the trigger failed and no shot was taken",
+    );
+}
+
+#[test]
+fn a_silent_rig_ends_the_run() {
+    assert_refused("silent", "--no-answer", 9, 1, "the rail does not answer");
+}
+
+#[test]
+fn a_stuck_axis_ends_the_run() {
+    assert_refused(
+        "stuck",
+        "--stuck-axis",
+        10,
+        1,
+        "the axis is stuck: the rail stands at 0 mm after a move to 49.5 mm",
+    );
+}

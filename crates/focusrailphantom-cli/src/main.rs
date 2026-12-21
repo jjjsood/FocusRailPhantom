@@ -63,6 +63,18 @@ struct Args {
     /// Start with a rail that does not know its position
     #[arg(long)]
     not_homed: bool,
+    /// Make the rail refuse its first move
+    #[arg(long)]
+    refuse_move: bool,
+    /// Make the camera's first trigger fail
+    #[arg(long)]
+    misfire: bool,
+    /// Start with a rail and a camera that do not answer
+    #[arg(long)]
+    no_answer: bool,
+    /// Start with a rail whose moves report success without moving
+    #[arg(long)]
+    stuck_axis: bool,
     /// Cut the rail's power before the move to this shot, counted from 1
     /// [default: no cut]
     #[arg(long, value_name = "SHOT", value_parser = clap::value_parser!(i64).range(1..))]
@@ -218,6 +230,10 @@ fn prepare(args: Args) -> Result<Stack, String> {
         f_number: args.f_number,
         settle,
         not_homed: args.not_homed,
+        refuse_move: args.refuse_move,
+        misfire: args.misfire,
+        no_answer: args.no_answer,
+        stuck_axis: args.stuck_axis,
         power_cut_before: args.power_cut_before,
         out: args.out,
     })

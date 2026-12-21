@@ -382,3 +382,196 @@ fn virtual_clock_runs_are_deterministic() {
         );
     }
 }
+
+/// A flash, a drain per shot and per second, and a short time to fall asleep.
+fn draining() -> CameraParams {
+    CameraParams {
+        flash_recycle_s: Some(2.0),
+        card_shots: 2,
+        drain_per_shot: 1.0,
+        drain_per_s_awake: 0.25,
+        drain_per_s_asleep: 0.125,
+        sleep_after_s: 10.0,
+        ..params()
+    }
+}
+
+/// Asserts that two cameras hold the same charge.
+fn assert_same_charge(camera: &Camera<VirtualClock>, other: &Camera<VirtualClock>) {
+    let (left, right) = (camera.battery(), other.battery());
+    assert!((left - right).abs() < 1e-9, "{left} and {right}");
+}
+
+#[test]
+fn a_misfire_takes_no_shot() {
+    let (camera, clock) = camera(draining());
+    let control = Camera::new(draining(), clock.clone()).expect("valid parameters");
+    camera.set_fault(CameraFault::Misfire);
+    assert_eq!(camera.fire(), Err(FireError::Misfire));
+    assert_same_charge(&camera, &control);
+    let shot = camera.fire();
+    assert!(shot.is_ok(), "{shot:?}");
+    assert_eq!(shot, control.fire());
+    assert_same_charge(&camera, &control);
+    // The card holds as many shots as without the misfire.
+    clock.advance(ms(3_000));
+    let shot = camera.fire();
+    assert!(shot.is_ok(), "{shot:?}");
+    assert_eq!(shot, control.fire());
+    clock.advance(ms(3_000));
+    assert_eq!(camera.fire(), refused(Refusal::CardFull));
+
+    // A fire that is not ready leaves the fault set.
+    let (camera, clock) = self::camera(draining());
+    let ready = camera.fire().expect("a new camera is ready").exposure_start + ms(2_000);
+    camera.set_fault(CameraFault::Misfire);
+    assert_eq!(camera.fire(), not_ready(ready, Wait::FlashRecharging));
+    advance_to(&clock, ready);
+    assert_eq!(camera.fire(), Err(FireError::Misfire));
+    assert!(camera.fire().is_ok());
+
+    // Neither does one that wakes the camera.
+    let (camera, clock) = self::camera(draining());
+    camera.set_fault(CameraFault::Misfire);
+    clock.advance(ms(20_000));
+    assert_eq!(camera.fire(), not_ready(ms(20_500), Wait::Asleep));
+    advance_to(&clock, ms(20_500));
+    assert_eq!(camera.fire(), Err(FireError::Misfire));
+
+    camera.set_fault(CameraFault::Misfire);
+    camera.clear_fault(CameraFault::Misfire);
+    assert!(camera.fire().is_ok());
+    assert_eq!(
+        FireError::Misfire.to_string(),
+        "the trigger failed and no shot was taken"
+    );
+}
+
+#[test]
+fn a_camera_that_does_not_answer_refuses_every_fire() {
+    let slow = CameraParams {
+        buffer_shots: 1,
+        write_s: 4.0,
+        ..draining()
+    };
+    let (camera, clock) = camera(slow);
+    let control = Camera::new(slow, clock.clone()).expect("valid parameters");
+    assert_eq!(camera.fire(), control.fire());
+    camera.set_fault(CameraFault::NoAnswer);
+    // While it exposes, while the buffer is full, drained and asleep.
+    for instant in [ms(0), ms(3_000), ms(5_000), ms(60_000)] {
+        advance_to(&clock, instant);
+        for _ in 0..2 {
+            assert_eq!(camera.fire(), Err(FireError::NoAnswer), "{instant:?}");
+        }
+    }
+    camera.clear_fault(CameraFault::NoAnswer);
+    assert_same_charge(&camera, &control);
+    let woken = not_ready(ms(60_500), Wait::Asleep);
+    assert_eq!(camera.fire(), woken);
+    assert_eq!(control.fire(), woken);
+    advance_to(&clock, ms(60_500));
+    let shot = camera.fire();
+    assert!(shot.is_ok(), "{shot:?}");
+    assert_eq!(shot, control.fire());
+    assert_eq!(
+        FireError::NoAnswer.to_string(),
+        "the camera does not answer"
+    );
+}
+
+#[test]
+fn faults_combine_without_panic() {
+    for chosen in 0..32_u8 {
+        let [misfire, silent, flat, full, asleep] =
+            [0, 1, 2, 3, 4].map(|bit| chosen & (1 << bit) != 0);
+        let p = CameraParams {
+            card_shots: if full { 0 } else { 2 },
+            battery_capacity: if flat { 0.0 } else { 100.0 },
+            ..draining()
+        };
+        let (camera, clock) = camera(p);
+        if asleep {
+            clock.advance(ms(20_000));
+        }
+        // Twice over, to the same end as once.
+        for (fault, set) in [
+            (CameraFault::Misfire, misfire),
+            (CameraFault::NoAnswer, silent),
+        ] {
+            for _ in 0..2 {
+                if set {
+                    camera.set_fault(fault);
+                } else {
+                    camera.clear_fault(fault);
+                }
+            }
+        }
+        let reason = |outcome: Result<Capture, FireError>| match outcome {
+            Ok(_) => "shot".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        let answered = if flat {
+            "the battery is empty"
+        } else if full {
+            "the card is full"
+        } else if asleep {
+            "the camera is waking up; ready at 20.5s"
+        } else if misfire {
+            "the trigger failed and no shot was taken"
+        } else {
+            "shot"
+        };
+        if silent {
+            assert_eq!(
+                reason(camera.fire()),
+                "the camera does not answer",
+                "{chosen:05b}"
+            );
+            camera.clear_fault(CameraFault::NoAnswer);
+        }
+        assert_eq!(reason(camera.fire()), answered, "{chosen:05b}");
+    }
+
+    // A running exposure comes before the misfire.
+    let (camera, _) = camera(params());
+    let end = camera.fire().expect("a new camera is ready").exposure_end;
+    camera.set_fault(CameraFault::Misfire);
+    assert_eq!(camera.fire(), not_ready(end, Wait::Exposing));
+}
+
+#[test]
+fn same_calls_with_faults_give_the_same_run() {
+    let run = || {
+        let (camera, clock) = camera(draining());
+        // The fault to set or clear before a fire, and the time to pass.
+        let steps = [
+            (Some((CameraFault::Misfire, true)), 0),
+            (None, 0),
+            (None, 500),
+            (Some((CameraFault::NoAnswer, true)), 3_000),
+            (None, 20_000),
+            (Some((CameraFault::NoAnswer, false)), 0),
+            (None, 500),
+            (Some((CameraFault::Misfire, true)), 3_000),
+            (Some((CameraFault::Misfire, false)), 0),
+        ];
+        steps.map(|(switch, pause)| {
+            clock.advance(ms(pause));
+            match switch {
+                Some((fault, true)) => camera.set_fault(fault),
+                Some((fault, false)) => camera.clear_fault(fault),
+                None => {}
+            }
+            (camera.fire(), camera.battery().to_bits())
+        })
+    };
+    let first = run();
+    assert_eq!(first, run());
+    for reason in [FireError::Misfire, FireError::NoAnswer] {
+        assert!(
+            first.iter().any(|(outcome, _)| *outcome == Err(reason)),
+            "no {reason:?} in {first:?}"
+        );
+    }
+}
