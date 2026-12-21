@@ -76,7 +76,7 @@ case "${1:-}" in
   --quick | "")
     check fmt cargo fmt --all --check
     check clippy cargo clippy --workspace --all-targets -- -D warnings
-    check tests cargo test --workspace
+    check tests cargo test --workspace --no-fail-fast
     check licences cargo deny check licenses
     check sources sources
     ;;

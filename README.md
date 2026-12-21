@@ -1,29 +1,82 @@
 # FocusRailPhantom
 
-A library that simulates a macro focus rail and its camera, for testing focus
-stacking software without the hardware. It imitates no real device.
+A simulated macro focus rail and camera, a device of its own: a program that
+shoots focus stacks can be tried and tested against it without any hardware. It
+imitates no real device.
 
-## Running a stack
+It runs a stack by itself and writes the photos, or it serves the rail and the
+camera on a local port for another program to drive.
 
-`focusrailphantom-cli` moves the rail through a stack, fires once at each
-position and writes the photos. Positions are in mm from the scene's reference
-position, positive towards the subject; `--subject-at` puts that position on the
-rail.
+## Getting it
+
+### A download
+
+The [releases page](https://github.com/jjjsood/FocusRailPhantom/releases) has one
+archive per system. Each holds one folder with the program, the licence, this
+file and `example_client.py`.
+
+| System | Archive |
+| --- | --- |
+| Linux, x86_64, glibc 2.39 or newer (as in Ubuntu 24.04) | `focusrailphantom-<version>-linux-x86_64.tar.gz` |
+| Windows, x86_64 | `focusrailphantom-<version>-windows-x86_64.zip` |
+| macOS, Apple silicon | `focusrailphantom-<version>-macos-arm64.tar.gz` |
+
+Unpack it and open a terminal in the folder. The programs are not signed: macOS
+refuses to start a downloaded one until you have run this once:
 
 ```sh
-cargo run --release -p focusrailphantom-cli -- \
-    --start -2.5 --end 2.5 --step 0.25 --out stack
+xattr -d com.apple.quarantine focusrailphantom-cli
+```
+
+### The scene
+
+The photos show a shipped scene, `cicindela_campestris_front`, which a download
+does not contain. The first run fetches it, about 5.5 MB, into
+`scenes/cicindela_campestris_front/` beside the program. That needs the network
+and `curl`, which Windows, macOS and most Linux systems bring along.
+
+If that does not work, the error lists the five files, their addresses and the
+folder to put them in. They are `scene.json`, `image.png`, `depth.f32`,
+`LICENSE` and `ATTRIBUTION.txt` from
+`https://raw.githubusercontent.com/jjjsood/FocusRailPhantom/v<version>/crates/focusrailphantom/scenes/cicindela_campestris_front/`.
+A folder of your own works too: pass it as `--scene <folder>`. To fetch from a
+mirror or a local folder instead, set `FOCUSRAILPHANTOM_SCENE_URL` to the address
+of the folder that holds `cicindela_campestris_front/`.
+
+### From source
+
+With [Rust](https://rustup.rs/) installed:
+
+```sh
+git clone https://github.com/jjjsood/FocusRailPhantom
+cd FocusRailPhantom
+cargo build --release
+```
+
+The program is `target/release/focusrailphantom-cli`; write that where the
+commands below say `./focusrailphantom-cli`. It reads the scene from the source
+folder and downloads nothing. Use a `--release` build: without it a photo takes
+more than a minute to compute.
+
+## A first stack
+
+The stack run moves the rail through a stack, fires once at each position and
+writes the photos. Positions are in mm from the scene's reference position,
+positive towards the subject; `--subject-at` puts that position on the rail. On
+Windows the program is `.\focusrailphantom-cli.exe`.
+
+```sh
+./focusrailphantom-cli --start -2.5 --end 2.5 --step 0.25 --out stack
 ```
 
 `--out` receives `shot_0001.png`, `shot_0002.png`, ... (16-bit linear RGB) and
 `timing.csv`, one record per shot: the commanded and reached rail position in nm
 from the low end stop, the times of the move, the release and the exposure in
 seconds of simulated time, and how far the rail still swung at the shot. A photo
-of the shipped scene takes about 5 s to compute in a `--release` build. The same
-command writes the same bytes. `--help` lists every flag.
+of the shipped scene takes about 5 s to compute. The same command writes the same
+bytes. `--help` lists every flag.
 
-The shipped scene is `cicindela_campestris_front`; `--scene` also takes a scene
-folder.
+`--scene` also takes a scene folder.
 
 | `--rail` | |
 | --- | --- |
@@ -65,6 +118,53 @@ stay.
 | 9 | the rail or the camera does not answer |
 | 10 | the rail did not reach the commanded position |
 
+## A first stack from a program
+
+`serve` runs the rail and the camera in real time on port 7878 of this computer
+until it is stopped. A program in any language drives them with one JSON object
+per line; the [interface reference](docs/interface.md) describes every request.
+
+```sh
+./focusrailphantom-cli serve </dev/null &
+```
+
+Once it has printed its `listening on` line, run the example client, which needs
+Python 3 and nothing else. In a download:
+
+```sh
+python3 example_client.py
+```
+
+In a source checkout:
+
+```sh
+python3 docs/example_client.py
+```
+
+It homes the rail, shoots at 0.25 mm before and behind the reference position,
+each time 1 s after the move so that the rail has settled (`--settle`), reads the
+camera, and writes `shot_0001.png` and `shot_0002.png` into `photos/`, which has
+to be new or empty (`--out`). `--at MM`, once per shot, picks other positions.
+`kill %1` stops the server.
+
+On Windows, or to type events, leave out `</dev/null &` and run `serve` in a
+terminal of its own; the client's command is then `python` there.
+
+## Events
+
+A running `serve` can be made to fail the way a real setup does. Type the word
+into its terminal, or send the request of the same name:
+
+| Typed word | Request | What a client then meets |
+| --- | --- | --- |
+| `power_off` | `{"type":"power_off"}` | The rail loses power: `powered_off` on `move_to`, `home` and `position`. |
+| `power_on` | `{"type":"power_on"}` | The power is back, the position is not: `not_homed` on `move_to` until `home`. |
+| `empty_battery` | `{"type":"empty_battery"}` | `battery_empty` on every `fire` until `reset`. |
+
+The request `{"type":"state"}` reads what the events changed and is never
+refused. The other events (end stops, a full card, faults) are listed under
+[Events](docs/interface.md#events).
+
 ## Using the library
 
 The `focusrailphantom` crate gives a program the same parts to drive itself:
@@ -77,9 +177,11 @@ The `focusrailphantom` crate gives a program the same parts to drive itself:
 - `clock::RealClock` runs the devices in real time; `clock::VirtualClock` lets
   time pass only when waited for or advanced.
 
-`Rail` and `Camera` take faults with `set_fault` and `clear_fault`. Shipped
-scenes are read from the crate's source folder, which has to stay where it was
-built.
+`Rail` and `Camera` take faults with `set_fault` and `clear_fault`.
+`Scene::shipped` reads a shipped scene from the crate's source folder, which has
+to stay where it was built. The command line program looks for
+`scenes/<name>/` beside itself first, and downloads it there when neither folder
+has it.
 
 ## Licence
 
@@ -87,13 +189,15 @@ GPL-3.0-only, see [LICENSE](LICENSE).
 
 The scene data under `crates/focusrailphantom/scenes/` is not code and is not
 under the GPL: each scene folder states its own licence in `LICENSE` and credits
-its assets in `ATTRIBUTION.txt`.
+its assets in `ATTRIBUTION.txt`, as the
+[attribution of the shipped scene](crates/focusrailphantom/scenes/cicindela_campestris_front/ATTRIBUTION.txt)
+does.
 
 ## Checks
 
 `tools/check-all.sh` runs format, lints, tests and the dependency licence check
 (needs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)) and fails if
-any of them fails.
+any of them fails. The tests need Python 3 for the example client.
 
 | Option | Runs |
 | --- | --- |

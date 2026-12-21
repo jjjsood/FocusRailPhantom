@@ -47,6 +47,12 @@ impl CameraParams {
         self.timing().map(drop)
     }
 
+    /// Whether `charge` is too little for a shot: none, or less than a shot
+    /// drains.
+    pub fn too_low_to_shoot(&self, charge: f64) -> bool {
+        charge <= 0.0 || charge < self.drain_per_shot
+    }
+
     fn timing(&self) -> Result<Timing, ParamError> {
         if self.buffer_shots == 0 {
             return Err(ParamError {
@@ -170,6 +176,22 @@ impl fmt::Display for FireError {
 
 impl Error for FireError {}
 
+/// What a camera reports about itself at one instant.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraStatus {
+    /// What a fire at this instant would be told to wait for, and until when;
+    /// `None` when it would not wait. An empty battery and a full card are no
+    /// waits: see `battery` and `card_free`.
+    pub ready: Option<(Duration, Wait)>,
+    pub asleep: bool,
+    /// The charge left, in the unit of the battery capacity.
+    pub battery: f64,
+    /// How many more shots the card holds.
+    pub card_free: u64,
+    /// The shots still waiting in the buffer to be written.
+    pub buffered: usize,
+}
+
 #[derive(Debug)]
 struct State {
     /// When each buffered shot lands on the card, oldest first.
@@ -185,11 +207,22 @@ struct State {
     idle_since: Duration,
     /// Shots taken, the buffered ones included.
     taken: u64,
+    /// The most shots `taken` can reach on the card.
+    card_shots: u64,
     /// The charge left at `settled`.
     battery: f64,
     settled: Duration,
     misfire: bool,
     no_answer: bool,
+}
+
+impl State {
+    fn fault(&mut self, fault: CameraFault) -> &mut bool {
+        match fault {
+            CameraFault::Misfire => &mut self.misfire,
+            CameraFault::NoAnswer => &mut self.no_answer,
+        }
+    }
 }
 
 /// A simulated still camera on the clock `C`.
@@ -213,6 +246,7 @@ impl<C: Clock> Camera<C> {
             waking_until: Duration::ZERO,
             idle_since: now,
             taken: 0,
+            card_shots: params.card_shots,
             battery: params.battery_capacity,
             settled: now,
             misfire: false,
@@ -238,10 +272,10 @@ impl<C: Clock> Camera<C> {
         if state.no_answer {
             return Err(FireError::NoAnswer);
         }
-        if state.battery <= 0.0 || state.battery < self.params.drain_per_shot {
+        if self.params.too_low_to_shoot(state.battery) {
             return Err(FireError::Refused(Refusal::BatteryEmpty));
         }
-        if state.taken >= self.params.card_shots {
+        if state.taken >= state.card_shots {
             return Err(FireError::Refused(Refusal::CardFull));
         }
         if now > self.sleeps_at(&state) {
@@ -252,17 +286,7 @@ impl<C: Clock> Camera<C> {
                 reason: Wait::Asleep,
             });
         }
-        let full = state.writing.len() >= self.params.buffer_shots as usize;
-        let oldest = state.writing.front().copied().filter(|_| full);
-        // Of two waits ending together the one listed last is reported.
-        let waits = [
-            (oldest.unwrap_or_default(), Wait::BufferFull),
-            (state.flash_ready, Wait::FlashRecharging),
-            (state.exposure_end, Wait::Exposing),
-            (state.waking_until, Wait::Asleep),
-        ];
-        let pending = waits.into_iter().filter(|&(until, _)| until > now);
-        if let Some((until, reason)) = pending.max_by_key(|&(until, _)| until) {
+        if let Some((until, reason)) = self.pending(&state, now) {
             return Err(FireError::NotReady { until, reason });
         }
         if std::mem::take(&mut state.misfire) {
@@ -288,25 +312,69 @@ impl<C: Clock> Camera<C> {
 
     /// Sets `fault`; on a camera that has it already, this changes nothing.
     pub fn set_fault(&self, fault: CameraFault) {
-        self.switch_fault(fault, true);
+        *self.lock().fault(fault) = true;
     }
 
     /// Clears `fault`; on a camera without it, this changes nothing.
     pub fn clear_fault(&self, fault: CameraFault) {
-        self.switch_fault(fault, false);
+        *self.lock().fault(fault) = false;
     }
 
-    fn switch_fault(&self, fault: CameraFault, set: bool) {
+    /// Whether `fault` is set.
+    pub fn has_fault(&self, fault: CameraFault) -> bool {
+        *self.lock().fault(fault)
+    }
+
+    /// Sets the charge left at this instant, in the unit of the battery
+    /// capacity; below zero counts as empty.
+    pub fn set_battery(&self, charge: f64) {
+        self.settle().0.battery = charge.max(0.0);
+    }
+
+    /// Sets how many more shots the card holds. The shots still in the buffer
+    /// are taken already and are not among them.
+    pub fn set_card_free(&self, shots: u64) {
         let mut state = self.lock();
-        *match fault {
-            CameraFault::Misfire => &mut state.misfire,
-            CameraFault::NoAnswer => &mut state.no_answer,
-        } = set;
+        state.card_shots = state.taken.saturating_add(shots);
     }
 
     /// The charge left at this instant.
     pub fn battery(&self) -> f64 {
         self.settle().0.battery
+    }
+
+    /// What the camera would report at this instant. Asking neither takes a
+    /// shot nor wakes the camera.
+    pub fn status(&self) -> CameraStatus {
+        let (state, now) = self.settle();
+        let asleep = now > self.sleeps_at(&state);
+        let ready = if asleep {
+            Some((now.saturating_add(self.timing.wake), Wait::Asleep))
+        } else {
+            self.pending(&state, now)
+        };
+        CameraStatus {
+            ready,
+            asleep,
+            battery: state.battery,
+            card_free: state.card_shots.saturating_sub(state.taken),
+            buffered: state.writing.len(),
+        }
+    }
+
+    /// Of the waits of an awake camera that run at `now`, the one ending last.
+    fn pending(&self, state: &State, now: Duration) -> Option<(Duration, Wait)> {
+        let full = state.writing.len() >= self.params.buffer_shots as usize;
+        let oldest = state.writing.front().copied().filter(|_| full);
+        // Of two waits ending together the one listed last is reported.
+        let waits = [
+            (oldest.unwrap_or_default(), Wait::BufferFull),
+            (state.flash_ready, Wait::FlashRecharging),
+            (state.exposure_end, Wait::Exposing),
+            (state.waking_until, Wait::Asleep),
+        ];
+        let pending = waits.into_iter().filter(|&(until, _)| until > now);
+        pending.max_by_key(|&(until, _)| until)
     }
 
     /// The state brought up to this instant.

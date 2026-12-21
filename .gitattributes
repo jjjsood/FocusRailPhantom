@@ -1,0 +1,4 @@
+# The tests split the README and the interface reference on "\n".
+* text=auto eol=lf
+*.png binary
+*.f32 binary

@@ -36,6 +36,7 @@ pub fn version() -> &'static str {
 mod tests {
     #[test]
     fn reports_the_package_version() {
-        assert_eq!(super::version().split('.').count(), 3);
+        let release = super::version().split('-').next().unwrap_or_default();
+        assert_eq!(release.split('.').count(), 3);
     }
 }

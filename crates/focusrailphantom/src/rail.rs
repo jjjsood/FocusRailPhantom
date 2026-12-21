@@ -258,6 +258,14 @@ struct State {
 }
 
 impl State {
+    fn fault(&mut self, fault: RailFault) -> &mut bool {
+        match fault {
+            RailFault::RefuseMove => &mut self.refuse_move,
+            RailFault::StuckAxis => &mut self.stuck_axis,
+            RailFault::NoAnswer => &mut self.no_answer,
+        }
+    }
+
     /// `otherwise`, unless the rail does not answer.
     fn reason(&self, otherwise: RailError) -> RailError {
         if self.no_answer {
@@ -424,21 +432,22 @@ impl<C: Clock> Rail<C> {
     /// its end, and its call returns [`RailError::NoAnswer`] if the fault is
     /// still set then.
     pub fn set_fault(&self, fault: RailFault) {
-        self.switch_fault(fault, true);
+        *self.lock().fault(fault) = true;
     }
 
     /// Clears `fault`; on a rail without it, this changes nothing.
     pub fn clear_fault(&self, fault: RailFault) {
-        self.switch_fault(fault, false);
+        *self.lock().fault(fault) = false;
     }
 
-    fn switch_fault(&self, fault: RailFault, set: bool) {
-        let mut state = self.lock();
-        *match fault {
-            RailFault::RefuseMove => &mut state.refuse_move,
-            RailFault::StuckAxis => &mut state.stuck_axis,
-            RailFault::NoAnswer => &mut state.no_answer,
-        } = set;
+    /// Whether `fault` is set.
+    pub fn has_fault(&self, fault: RailFault) -> bool {
+        *self.lock().fault(fault)
+    }
+
+    /// Whether the power is on.
+    pub fn powered(&self) -> bool {
+        self.lock().powered
     }
 
     /// The state of a rail that can take a move.

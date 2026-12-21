@@ -1,6 +1,6 @@
 [package]
 name = "focusrailphantom-cli"
-description = "Runs a focus stack against the simulated rail and camera."
+description = "Runs a focus stack against the simulated rail and camera, or serves them on a local port."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +9,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
 focusrailphantom = { path = "../focusrailphantom" }
 png = "0.18"
+serde_json = "1"

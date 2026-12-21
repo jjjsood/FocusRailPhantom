@@ -2,12 +2,15 @@
 
 mod common;
 
-use std::fs::{self, File};
-use std::io::BufReader;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use std::time::Duration;
 
-use common::{HEIGHT, WIDTH, files, outputs, rows, scene_dir, stack, stderr, tmp_dir};
+use common::{
+    HEIGHT, WIDTH, file_url, files, outputs, png_size, rows, scene_dir, stack, stderr, text,
+    tmp_dir,
+};
 use focusrailphantom::image::Scene;
 use focusrailphantom::profile::{CameraProfile, RailProfile};
 
@@ -22,17 +25,7 @@ fn assert_stack(out: &Path, shots: usize, width: u32, height: u32) {
     for (i, (row, photo)) in rows.iter().zip(&names).enumerate() {
         assert_eq!(row[0], (i + 1).to_string());
         assert_eq!(&row[1], photo);
-        let file = File::open(out.join(photo)).expect("open the photo");
-        let reader = png::Decoder::new(BufReader::new(file))
-            .read_info()
-            .expect("a PNG");
-        let info = reader.info();
-        assert_eq!((info.width, info.height), (width, height), "{photo}");
-        assert_eq!(
-            (info.color_type, info.bit_depth),
-            (png::ColorType::Rgb, png::BitDepth::Sixteen),
-            "{photo}"
-        );
+        assert_eq!(png_size(&out.join(photo)), (width, height), "{photo}");
     }
 }
 
@@ -164,4 +157,157 @@ fn a_longer_settle_wait_records_a_smaller_swing() {
         assert_ne!(read(&unsettled), read(&settled), "{name}");
         assert_eq!(read(&settled), read(&longer), "{name}");
     }
+}
+
+const SCENE_URL: &str = "FOCUSRAILPHANTOM_SCENE_URL";
+
+/// Puts the program into `dir`, linked rather than copied: a copy still open for
+/// writing in another test's child process cannot be run.
+fn program_in(dir: &Path) -> PathBuf {
+    let name = format!("focusrailphantom-cli{}", std::env::consts::EXE_SUFFIX);
+    fs::create_dir_all(dir).expect("create the program's folder");
+    let program = dir.join(name);
+    fs::hard_link(env!("CARGO_BIN_EXE_focusrailphantom-cli"), &program).expect("link the program");
+    // The program names its own folder with symbolic links followed.
+    if cfg!(unix) {
+        fs::canonicalize(program).expect("the program's path")
+    } else {
+        program
+    }
+}
+
+/// Runs a stack of five shots of the default scene with the program at
+/// `program`, downloading from `url` if it is given.
+fn stack_by_default(program: &Path, out: &Path, url: Option<&str>) -> Output {
+    let mut command = Command::new(program);
+    command
+        .args(["--start", "-0.5", "--end", "0.5", "--step", "0.25", "--out"])
+        .arg(text(out))
+        .env_remove(SCENE_URL);
+    if let Some(url) = url {
+        command.env(SCENE_URL, url);
+    }
+    command.output().expect("run the program")
+}
+
+#[test]
+fn a_scene_beside_the_program_is_read_first() {
+    let dir = tmp_dir("scene_beside");
+    let program = program_in(&dir.join("program"));
+    let scenes = dir.join("program/scenes");
+    fs::create_dir(&scenes).expect("create the folder");
+    fs::rename(scene_dir(&dir), scenes.join(Scene::names()[0])).expect("place the scene");
+
+    let out = dir.join("out");
+    let output = stack_by_default(&program, &out, None);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_stack(&out, 5, WIDTH, HEIGHT);
+}
+
+/// A folder to download from, holding the small scene with its licence files
+/// under the shipped scene's name.
+fn scene_source(dir: &Path) -> PathBuf {
+    let source = dir.join("source");
+    let scene = source.join(Scene::names()[0]);
+    fs::create_dir_all(&source).expect("create the source folder");
+    fs::rename(scene_dir(dir), &scene).expect("place the scene");
+    fs::write(scene.join("LICENSE"), "licence").expect("write LICENSE");
+    fs::write(scene.join("ATTRIBUTION.txt"), "credit").expect("write ATTRIBUTION.txt");
+    source
+}
+
+const DOWNLOADED: [&str; 5] = [
+    "ATTRIBUTION.txt",
+    "LICENSE",
+    "depth.f32",
+    "image.png",
+    "scene.json",
+];
+
+#[test]
+fn a_missing_scene_is_downloaded_beside_the_program() {
+    let dir = tmp_dir("scene_download");
+    let program = program_in(&dir.join("program"));
+    let source = scene_source(&dir);
+    let url = file_url(&source);
+    let beside = dir.join("program/scenes");
+
+    let out = dir.join("first");
+    let output = stack_by_default(&program, &out, Some(&url));
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains(&url), "{}", stderr(&output));
+    assert_stack(&out, 5, WIDTH, HEIGHT);
+    assert_eq!(files(&beside), [Scene::names()[0]]);
+    assert_eq!(files(&beside.join(Scene::names()[0])), DOWNLOADED);
+
+    fs::remove_dir_all(&source).expect("remove the source");
+    let out = dir.join("second");
+    let output = stack_by_default(&program, &out, Some(&url));
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    assert_stack(&out, 5, WIDTH, HEIGHT);
+}
+
+/// Asserts that a download which did not work out ends the run with the cause
+/// and with what it takes to fetch the scene by hand.
+#[track_caller]
+fn assert_instructions(output: &Output, cause: &str, url: &str, program: &Path) {
+    let message = stderr(output);
+    assert_eq!(output.status.code(), Some(2), "{message}");
+    assert!(message.contains("error: --scene: "), "{message}");
+    assert!(message.contains(cause), "{cause}: {message}");
+    let name = Scene::names()[0];
+    for file in DOWNLOADED {
+        let address = format!("{url}/{name}/{file}");
+        assert!(message.contains(&address), "{address}: {message}");
+    }
+    let folder = program.with_file_name("scenes").join(name);
+    assert!(message.contains(text(&folder)), "{message}");
+    assert!(message.contains("--scene <folder>"), "{message}");
+}
+
+#[test]
+fn a_failed_download_leaves_nothing_and_explains() {
+    for (label, file, content, cause) in [
+        ("a file is missing", "depth.f32", None, "curl: (37)"),
+        ("no scene", "image.png", Some("text"), "image.png: "),
+    ] {
+        let dir = tmp_dir(&format!("scene_failed_{file}"));
+        let program = program_in(&dir.join("program"));
+        let source = scene_source(&dir);
+        let broken = source.join(Scene::names()[0]).join(file);
+        match content {
+            Some(content) => fs::write(&broken, content).expect("break the file"),
+            None => fs::remove_file(&broken).expect("remove the file"),
+        }
+        let url = file_url(&source);
+
+        let out = dir.join("out");
+        let output = stack_by_default(&program, &out, Some(&url));
+        assert_instructions(&output, cause, &url, &program);
+        assert!(!out.exists(), "{label}");
+        assert_eq!(files(&dir.join("program")).len(), 1, "{label}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unwritable_program_folder_explains() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tmp_dir("scene_unwritable");
+    let folder = dir.join("program");
+    let program = program_in(&folder);
+    let url = file_url(&scene_source(&dir));
+    let mode = |mode| {
+        fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).expect("set the mode");
+    };
+
+    mode(0o555);
+    let out = dir.join("out");
+    let output = stack_by_default(&program, &out, Some(&url));
+    mode(0o755);
+    assert_instructions(&output, "Permission denied", &url, &program);
+    assert!(!out.exists());
+    assert_eq!(files(&folder).len(), 1);
 }
