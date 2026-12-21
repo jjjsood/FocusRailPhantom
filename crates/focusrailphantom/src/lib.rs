@@ -2,6 +2,7 @@
 //! A simulated macro focus rail and camera.
 
 pub mod clock;
+pub mod image;
 pub mod rail;
 
 /// The version of this library.
