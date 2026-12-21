@@ -1,0 +1,19 @@
+# Licences a dependency or workspace crate may carry: all GPL-3.0 compatible.
+[graph]
+all-features = true
+
+[licenses]
+allow = [
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+]
+# The list is wider than the current dependency tree on purpose.
+unused-allowed-license = "allow"

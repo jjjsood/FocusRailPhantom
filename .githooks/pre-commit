@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Pre-commit hook: the checks that build nothing.
+set -euo pipefail
+exec "$(git rev-parse --show-toplevel)/tools/check-all.sh" --static

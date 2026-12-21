@@ -1,0 +1,9 @@
+[package]
+name = "focusrailphantom"
+description = "A simulated macro focus rail and camera."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
