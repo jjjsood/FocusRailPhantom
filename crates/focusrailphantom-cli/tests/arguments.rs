@@ -51,11 +51,7 @@ fn bad_input_is_refused_before_the_first_move() {
         ("--rail monorail", "--rail", "no shipped profile"),
         ("--camera pinhole", "--camera", "no shipped profile"),
         ("--rail missing.toml", "--rail", "missing.toml"),
-        (
-            "--camera /nowhere/camera",
-            "--camera",
-            "/nowhere/camera: No such file",
-        ),
+        ("--camera /nowhere/camera", "--camera", "/nowhere/camera: "),
         ("--start nan", "--start", "not NaN"),
         ("--subject-at inf", "--subject-at", "not inf"),
         ("--start -1.5", "--start", "scene's travel"),

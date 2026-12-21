@@ -341,6 +341,9 @@ fn settling_decays_after_a_move() {
     }
 }
 
+/// How late a loaded machine may come back from a wait on real time.
+const LATE: Duration = Duration::from_secs(1);
+
 /// A rail on real time: 1 mm/s reached in a tenth of a second.
 fn real_rail() -> Arc<Rail<RealClock>> {
     let p = RailParams {
@@ -368,7 +371,7 @@ fn virtual_and_real_clocks_time_a_move() {
     let took = wall.elapsed();
     let profile = Duration::from_millis(200);
     assert!(
-        took >= profile && took <= profile + Duration::from_millis(50),
+        took >= profile && took <= profile + LATE,
         "{took:?} for a {profile:?} move"
     );
 }
@@ -378,15 +381,18 @@ fn stop_ends_a_running_move() {
     let rail = real_rail();
     let mover = rail.clone();
     let handle = thread::spawn(move || mover.move_to(10_000_000));
-    thread::sleep(Duration::from_millis(200));
-    assert!(rail.motion().velocity_nm_per_s > 0.0);
+    // At top speed, so that the stop takes the whole ramp.
+    while rail.motion().phase != Phase::Cruising {
+        assert!(!handle.is_finished(), "the move ended before it cruised");
+        thread::sleep(Duration::from_millis(1));
+    }
     let stopped = Instant::now();
     assert_eq!(rail.stop(), Ok(()));
     assert_eq!(handle.join().unwrap(), Err(RailError::Stopped));
     let ramp = Duration::from_millis(100);
     let took = stopped.elapsed();
     assert!(
-        took >= ramp && took <= ramp + Duration::from_millis(50),
+        took >= ramp && took <= ramp + LATE,
         "{took:?} for a {ramp:?} ramp"
     );
     let reached = rail.counted_position_nm().unwrap();

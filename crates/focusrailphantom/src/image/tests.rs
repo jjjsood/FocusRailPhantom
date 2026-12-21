@@ -484,10 +484,11 @@ fn refuses_out_of_range_and_broken_scene() {
         "camera.focus_m",
         "positive",
     );
+    // Each system words a missing file its own way; the number is the same.
     broken(
         &|dir| fs::remove_file(dir.join("image.png")).expect("remove"),
         "image.png",
-        "No such file",
+        "os error 2",
     );
     broken(
         &|dir| edit_depth(dir, |bytes| bytes.truncate(bytes.len() - 4)),
