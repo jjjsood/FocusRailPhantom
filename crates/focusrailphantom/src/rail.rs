@@ -6,6 +6,8 @@ use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+use serde::Deserialize;
+
 use crate::ParamError;
 use crate::clock::Clock;
 
@@ -13,7 +15,8 @@ use crate::clock::Clock;
 mod tests;
 
 /// What one rail can do. Positions and distances are in nanometres.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RailParams {
     /// The distance of one microstep.
     pub step_nm: i64,

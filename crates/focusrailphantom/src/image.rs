@@ -16,12 +16,14 @@ use std::io::BufReader;
 use std::path::Path;
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use defocus::{bilinear, positions};
 
 /// The marked f-numbers a lens can be set to.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Optics {
     pub min_f_number: f64,
     pub max_f_number: f64,

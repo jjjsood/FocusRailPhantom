@@ -7,6 +7,8 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use serde::Deserialize;
+
 use crate::ParamError;
 use crate::clock::Clock;
 
@@ -15,7 +17,8 @@ mod tests;
 
 /// What one camera can do. Durations are in seconds; charges are in the unit of
 /// the battery capacity.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CameraParams {
     /// From the release to the start of the exposure.
     pub shutter_lag_s: f64,

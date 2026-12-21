@@ -4,6 +4,7 @@
 pub mod camera;
 pub mod clock;
 pub mod image;
+pub mod profile;
 pub mod rail;
 
 use std::error::Error;
