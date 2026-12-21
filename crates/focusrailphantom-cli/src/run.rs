@@ -9,26 +9,49 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use focusrailphantom::ParamError;
 use focusrailphantom::camera::{Camera, CameraFault, Capture, FireError, Refusal};
 use focusrailphantom::clock::{Clock, VirtualClock};
 use focusrailphantom::image::{Photo, Scene, Shot};
 use focusrailphantom::profile::{CameraProfile, RailProfile};
 use focusrailphantom::rail::{Rail, RailError, RailFault};
 
-/// A stack whose input has been checked. Positions are in nanometres.
-pub(crate) struct Stack {
+/// The simulated devices and their start state, checked.
+pub(crate) struct Device {
     pub scene: Scene,
     pub rail: RailProfile,
+    /// With the battery charge and card space the devices start with.
     pub camera: CameraProfile,
+    /// The charge of the profile's full battery.
+    pub full_charge: f64,
+    /// Where the scene's reference position lies on the rail.
+    pub subject_at_nm: i64,
+    pub f_number: f64,
+    pub not_homed: bool,
+}
+
+impl Device {
+    /// A rail and a camera in their start state on `clock`.
+    pub fn build<C: Clock>(&self, clock: Arc<C>) -> Result<(Rail<C>, Camera<C>), ParamError> {
+        let rail = Rail::new(self.rail.rail, Arc::clone(&clock))?;
+        let camera = Camera::new(self.camera.camera, clock)?;
+        if self.not_homed {
+            // Cutting the power loses the position.
+            rail.power_off().expect("a new rail has power");
+            rail.power_on().expect("restoring power does not fail");
+        }
+        Ok((rail, camera))
+    }
+}
+
+/// A stack whose input has been checked. Positions are in nanometres.
+pub(crate) struct Stack {
+    pub device: Device,
     /// The first shot's offset from the scene's reference position.
     pub start_nm: i64,
     pub step_nm: i64,
     pub shots: i64,
-    /// Where the scene's reference position lies on the rail.
-    pub subject_at_nm: i64,
-    pub f_number: f64,
     pub settle: Duration,
-    pub not_homed: bool,
     pub refuse_move: bool,
     pub misfire: bool,
     pub no_answer: bool,
@@ -131,8 +154,8 @@ fn fire(camera: &Camera<VirtualClock>, clock: &VirtualClock) -> Result<Capture, 
     }
 }
 
-/// Writes `photo` as a 16-bit linear RGB PNG.
-fn write_png(path: &Path, photo: &Photo) -> Result<(), Box<dyn Error>> {
+/// `photo` as a 16-bit linear RGB PNG.
+pub(crate) fn png_bytes(photo: &Photo) -> Result<Vec<u8>, png::EncodingError> {
     let side = |n: usize| u32::try_from(n).expect("a scene's sides fit in 32 bits");
     let samples: Vec<u8> = photo
         .rgb
@@ -147,8 +170,7 @@ fn write_png(path: &Path, photo: &Photo) -> Result<(), Box<dyn Error>> {
     let mut writer = encoder.write_header()?;
     writer.write_image_data(&samples)?;
     writer.finish()?;
-    fs::write(path, bytes)?;
-    Ok(())
+    Ok(bytes)
 }
 
 /// The models of one run and the file its records go to.
@@ -163,12 +185,7 @@ struct Run {
 impl Run {
     fn new(stack: Stack) -> Result<Self, Box<dyn Error>> {
         let clock = Arc::new(VirtualClock::new());
-        let rail = Rail::new(stack.rail.rail, Arc::clone(&clock))?;
-        let camera = Camera::new(stack.camera.camera, Arc::clone(&clock))?;
-        if stack.not_homed {
-            rail.power_off()?;
-            rail.power_on()?;
-        }
+        let (rail, camera) = stack.device.build(Arc::clone(&clock))?;
         for (set, fault) in [
             (stack.refuse_move, RailFault::RefuseMove),
             (stack.stuck_axis, RailFault::StuckAxis),
@@ -220,7 +237,7 @@ impl Run {
         }
         let offset = stack.start_nm + (shot - 1) * stack.step_nm;
         // A position past what the rail can count is past its end stop too.
-        let commanded = stack.subject_at_nm.saturating_add(offset);
+        let commanded = stack.device.subject_at_nm.saturating_add(offset);
         let move_start = clock.now();
         rail.move_to(commanded)?;
         let move_end = clock.now();
@@ -228,7 +245,7 @@ impl Run {
         let counted = rail
             .counted_position_nm()
             .expect("a rail that moved to a position knows where it is");
-        if counted.abs_diff(commanded) > (stack.rail.rail.step_nm / 2).unsigned_abs() {
+        if counted.abs_diff(commanded) > (stack.device.rail.rail.step_nm / 2).unsigned_abs() {
             return Err(Box::new(NotReached {
                 commanded_nm: commanded,
                 counted_nm: counted,
@@ -245,18 +262,20 @@ impl Run {
         let reached = rail.carriage_nm();
         clock.advance(exposure);
 
-        let photo = stack.scene.photo(
-            &stack.camera.lens,
+        let device = &stack.device;
+        let photo = device.scene.photo(
+            &device.camera.lens,
             &Shot {
-                offset_nm: reached - stack.subject_at_nm,
-                f_number: stack.f_number,
+                offset_nm: reached - device.subject_at_nm,
+                f_number: device.f_number,
                 shake_nm,
-                shake_direction_rad: stack.rail.shake_direction_rad,
+                shake_direction_rad: device.rail.shake_direction_rad,
             },
         )?;
         let file = format!("shot_{shot:04}.png");
         let path = stack.out.join(&file);
-        write_png(&path, &photo).map_err(at(&path))?;
+        let png = png_bytes(&photo).map_err(at(&path))?;
+        fs::write(&path, png).map_err(at(&path))?;
         writeln!(
             timing,
             "{shot},{file},{commanded},{reached},{},{},{},{},{},{residual:.3}",

@@ -3,8 +3,14 @@
 #![allow(dead_code)]
 
 use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::Value;
 
 pub const WIDTH: u32 = 64;
 pub const HEIGHT: u32 = 48;
@@ -62,6 +68,110 @@ pub fn run(args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("run the program")
+}
+
+/// A program serving its interface, stopped when dropped.
+pub struct Served {
+    child: Child,
+    pub start_line: String,
+    pub address: SocketAddr,
+    /// What the program prints after the start line.
+    pub stdout: BufReader<ChildStdout>,
+}
+
+/// Starts `serve` with `flags` on a free port.
+pub fn serve(flags: &[&str]) -> Served {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_focusrailphantom-cli"))
+        .args(["serve", "--port", "0"])
+        .args(flags)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("run the program");
+    let mut stdout = BufReader::new(child.stdout.take().expect("a piped output"));
+    let mut start_line = String::new();
+    stdout.read_line(&mut start_line).expect("the start line");
+    let address = start_line
+        .strip_prefix("listening on ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|address| address.parse().ok());
+    let Some(address) = address else {
+        panic!("no address in {start_line:?}");
+    };
+    Served {
+        child,
+        start_line,
+        address,
+        stdout,
+    }
+}
+
+impl Served {
+    /// A greeted connection, once the program is free for one.
+    pub fn connect(&self) -> Client {
+        for _ in 0..1_000 {
+            let mut client = Client::open(self.address);
+            let greeting = client.receive();
+            if greeting["type"] == "hello" {
+                assert_eq!(greeting["interface"], 1);
+                return client;
+            }
+            assert_eq!(greeting["code"], "busy", "{greeting}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the program stayed busy");
+    }
+
+    /// Stops the program.
+    pub fn kill(&mut self) {
+        self.child.kill().expect("stop the program");
+        self.child.wait().expect("the program's end");
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        // Stopping a stopped program fails, which is fine here.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// One connection to the interface: a JSON object per line.
+pub struct Client {
+    reader: BufReader<TcpStream>,
+    writer: TcpStream,
+}
+
+impl Client {
+    pub fn open(address: SocketAddr) -> Self {
+        let writer = TcpStream::connect(address).expect("connect");
+        writer
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .expect("a read timeout");
+        let reader = BufReader::new(writer.try_clone().expect("clone the socket"));
+        Self { reader, writer }
+    }
+
+    pub fn send(&mut self, bytes: impl AsRef<[u8]>) {
+        self.writer.write_all(bytes.as_ref()).expect("send");
+    }
+
+    /// The next line, or `None` when the program has closed the connection.
+    pub fn line(&mut self) -> Option<Value> {
+        let mut line = String::new();
+        let read = self.reader.read_line(&mut line).expect("receive");
+        (read > 0).then(|| serde_json::from_str(&line).expect("a JSON line"))
+    }
+
+    pub fn receive(&mut self) -> Value {
+        self.line().expect("an open connection")
+    }
+
+    /// Sends one request and returns the next reply.
+    pub fn request(&mut self, request: Value) -> Value {
+        self.send(format!("{request}\n"));
+        self.receive()
+    }
 }
 
 /// A path as an argument of the program.
