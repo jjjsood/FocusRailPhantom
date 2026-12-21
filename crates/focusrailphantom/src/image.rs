@@ -159,10 +159,13 @@ impl fmt::Display for PhotoError {
 
 impl Error for PhotoError {}
 
-/// A scene folder that cannot be loaded.
+/// The names of the scene folders under `scenes/`.
+const SCENES: [&str; 1] = ["cicindela_campestris_front"];
+
+/// A scene that cannot be loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SceneError {
-    /// The file or the key of `scene.json`.
+    /// The file, the key of `scene.json` or the unknown name.
     pub item: String,
     /// What is wrong with it.
     pub problem: String,
@@ -203,6 +206,26 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// The names [`shipped`](Self::shipped) knows.
+    pub fn names() -> Vec<&'static str> {
+        SCENES.to_vec()
+    }
+
+    /// The scene that comes with the library under `name`, read from the
+    /// library's source folder.
+    pub fn shipped(name: &str) -> Result<Self, SceneError> {
+        if !SCENES.contains(&name) {
+            let problem = format!("no shipped scene; there are {}", SCENES.join(", "));
+            return Err(SceneError::new(name, problem));
+        }
+        Self::load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/scenes")).join(name))
+    }
+
+    /// The first and last rail offset [`photo`](Self::photo) accepts.
+    pub fn travel_nm(&self) -> (i64, i64) {
+        self.travel_nm
+    }
+
     /// Loads a scene folder: `scene.json` with the camera, a 16-bit linear RGB
     /// PNG and a depth map of little-endian `f32` metres, one per pixel.
     pub fn load(dir: impl AsRef<Path>) -> Result<Self, SceneError> {

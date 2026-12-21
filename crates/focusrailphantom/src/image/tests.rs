@@ -361,6 +361,35 @@ fn write_png(path: &Path, width: u32, height: u32, depth: png::BitDepth) {
 }
 
 #[test]
+fn shipped_scene_by_name() {
+    assert_eq!(Scene::names(), ["cicindela_campestris_front"]);
+    let scene = Scene::shipped(Scene::names()[0]).expect("the shipped scene");
+    let (min_nm, max_nm) = scene.travel_nm();
+    assert!(min_nm < 0 && 0 < max_nm, "{min_nm} to {max_nm}");
+
+    for offset in [min_nm, max_nm] {
+        scene
+            .photo(&OPTICS, &settled(offset, 8.0))
+            .expect("a shot at the end of the travel");
+    }
+    for offset in [min_nm - 1, max_nm + 1] {
+        let e = scene
+            .photo(&OPTICS, &settled(offset, 8.0))
+            .expect_err("refused");
+        assert!(matches!(e, PhotoError::Offset { .. }), "{e}");
+    }
+}
+
+#[test]
+fn unknown_scene_name_lists_the_shipped_ones() {
+    let e = Scene::shipped("stag_beetle").expect_err("no such scene");
+    assert_eq!(e.item, "stag_beetle");
+    for name in Scene::names() {
+        assert!(e.problem.contains(name), "{e}");
+    }
+}
+
+#[test]
 fn refuses_out_of_range_and_broken_scene() {
     let scene = Scene::load(shipped()).expect("the shipped scene");
     let refused = |optics: Optics, shot: Shot| scene.photo(&optics, &shot).expect_err("refused");
