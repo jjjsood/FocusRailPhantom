@@ -7,21 +7,19 @@ use std::io::BufReader;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{HEIGHT, WIDTH, files, rows, scene_dir, stack, stderr, tmp_dir};
+use common::{HEIGHT, WIDTH, files, outputs, rows, scene_dir, stack, stderr, tmp_dir};
 use focusrailphantom::image::Scene;
 use focusrailphantom::profile::{CameraProfile, RailProfile};
 
 /// Asserts that `out` holds `shots` photos of the given size, their records in
 /// shot order, and nothing else.
 fn assert_stack(out: &Path, shots: usize, width: u32, height: u32) {
-    let photos: Vec<String> = (1..=shots).map(|n| format!("shot_{n:04}.png")).collect();
-    let mut expected = photos.clone();
-    expected.push("timing.csv".to_owned());
-    assert_eq!(files(out), expected);
+    let names = outputs(shots);
+    assert_eq!(files(out), names);
 
     let rows = rows(out);
     assert_eq!(rows.len(), shots);
-    for (i, (row, photo)) in rows.iter().zip(&photos).enumerate() {
+    for (i, (row, photo)) in rows.iter().zip(&names).enumerate() {
         assert_eq!(row[0], (i + 1).to_string());
         assert_eq!(&row[1], photo);
         let file = File::open(out.join(photo)).expect("open the photo");

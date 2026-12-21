@@ -194,8 +194,8 @@ fn prepare(args: Args) -> Result<Stack, String> {
         ));
     }
     camera.camera.battery_capacity *= args.battery_percent / 100.0;
-    if let Some(shots) = args.card_free {
-        camera.camera.card_shots = shots;
+    if let Some(free) = args.card_free {
+        camera.camera.card_shots = free;
     }
     let out = &args.out;
     let in_use = match fs::read_dir(out) {

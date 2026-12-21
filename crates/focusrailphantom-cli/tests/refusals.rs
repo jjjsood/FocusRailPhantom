@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{files, rows, scene_dir, stack, stderr, tmp_dir};
+use common::{files, outputs, rows, scene_dir, stack, stderr, tmp_dir};
 
 /// Runs a stack of five shots that is refused at `shot`, and asserts the exit
 /// code, the sentence and that the earlier shots stay.
@@ -16,9 +16,7 @@ fn assert_refused(name: &str, flags: &str, code: i32, shot: usize, reason: &str)
         stderr(&output),
         format!("stopped at shot {shot} of 5: {reason}\n")
     );
-    let mut expected: Vec<String> = (1..shot).map(|n| format!("shot_{n:04}.png")).collect();
-    expected.push("timing.csv".to_owned());
-    assert_eq!(files(&out), expected);
+    assert_eq!(files(&out), outputs(shot - 1));
     assert_eq!(rows(&out).len(), shot - 1);
 }
 
@@ -59,6 +57,22 @@ fn a_power_cut_loses_the_position() {
         6,
         3,
         "the position is unknown until the rail is homed",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_made_fails_the_run() {
+    let dir = tmp_dir("no_folder");
+    let out = dir.join("out");
+    // A link into nowhere reads as absent and cannot be created.
+    std::os::unix::fs::symlink(dir.join("nowhere/deeper"), &out).expect("link");
+    let output = stack(&scene_dir(&dir), &out, "--start 0 --end 0 --step 0.25");
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    assert!(
+        message.starts_with(&format!("{}: ", out.display())),
+        "{message}"
     );
 }
 

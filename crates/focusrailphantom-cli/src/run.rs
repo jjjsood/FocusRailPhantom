@@ -40,15 +40,6 @@ pub(crate) struct Stop {
     pub message: String,
 }
 
-impl Stop {
-    fn new(code: u8, message: impl ToString) -> Self {
-        Self {
-            code,
-            message: message.to_string(),
-        }
-    }
-}
-
 const FAILED: u8 = 1;
 const END_STOP: u8 = 3;
 const CARD_FULL: u8 = 4;
@@ -218,11 +209,14 @@ impl Run {
 /// Shoots the whole stack. The photos and records written before a stop stay.
 pub(crate) fn run(stack: Stack) -> Result<(), Stop> {
     let shots = stack.shots;
-    let mut run = Run::new(stack).map_err(|e| Stop::new(FAILED, e))?;
+    let mut run = Run::new(stack).map_err(|e| Stop {
+        code: FAILED,
+        message: e.to_string(),
+    })?;
     for shot in 1..=shots {
-        run.shoot(shot).map_err(|e| {
-            let message = format!("stopped at shot {shot} of {shots}: {e}");
-            Stop::new(exit_code(&*e), message)
+        run.shoot(shot).map_err(|e| Stop {
+            code: exit_code(&*e),
+            message: format!("stopped at shot {shot} of {shots}: {e}"),
         })?;
     }
     Ok(())

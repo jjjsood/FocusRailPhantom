@@ -64,13 +64,23 @@ pub fn run(args: &[&str]) -> Output {
         .expect("run the program")
 }
 
+/// A path as an argument of the program.
+pub fn text(path: &Path) -> &str {
+    path.to_str().expect("a UTF-8 path")
+}
+
 /// Runs a stack of `scene` into `out`, with `flags` as one string of arguments.
 pub fn stack(scene: &Path, out: &Path, flags: &str) -> Output {
-    let path = |p: &Path| p.to_str().expect("a UTF-8 path").to_owned();
-    let (scene, out) = (path(scene), path(out));
-    let mut args = vec!["--scene", &scene, "--out", &out];
+    let mut args = vec!["--scene", text(scene), "--out", text(out)];
     args.extend(flags.split_whitespace());
     run(&args)
+}
+
+/// The files of a stack of `shots` photos, in the order [`files`] lists them.
+pub fn outputs(shots: usize) -> Vec<String> {
+    let mut names: Vec<String> = (1..=shots).map(|n| format!("shot_{n:04}.png")).collect();
+    names.push("timing.csv".to_owned());
+    names
 }
 
 pub fn stderr(output: &Output) -> String {

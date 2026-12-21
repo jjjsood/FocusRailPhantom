@@ -6,13 +6,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
-use common::{files, run, scene_dir, stderr, tmp_dir};
+use common::{files, run, scene_dir, stderr, text, tmp_dir};
 use focusrailphantom::image::Scene;
 use focusrailphantom::profile::{CameraProfile, RailProfile};
-
-fn text(path: &Path) -> &str {
-    path.to_str().expect("a UTF-8 path")
-}
 
 /// Runs a short stack of `scene` into `out`, with `flags` replacing what they
 /// name.
