@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! A simulated macro focus rail and camera.
 
+pub mod clock;
+pub mod rail;
+
 /// The version of this library.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
