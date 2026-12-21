@@ -37,7 +37,8 @@ mkdir -p "$dist/$name"
 cp "${CARGO_TARGET_DIR:-target}/release/focusrailphantom-cli$exe" \
   LICENSE docs/example_client.py "$dist/$name/"
 # The archive holds no docs/ and no crates/, so those links go to the repository.
-sed -E "s#\]\((docs|crates)/#](https://github.com/jjjsood/FocusRailPhantom/blob/v$version/\1/#g" \
+sed -E -e "s#\]\(docs/images/#](https://raw.githubusercontent.com/jjjsood/FocusRailPhantom/v$version/docs/images/#g" \
+    -e "s#\]\((docs|crates)/#](https://github.com/jjjsood/FocusRailPhantom/blob/v$version/\1/#g" \
   README.md >"$dist/$name/README.md"
 if [ "$os" = windows ]; then
   (cd "$dist" && python -m zipfile -c "$name.zip" "$name")

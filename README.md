@@ -1,4 +1,11 @@
-# FocusRailPhantom
+<h1 align="center">FocusRailPhantom</h1>
+
+<p align="center">
+  <a href="https://github.com/jjjsood/FocusRailPhantom/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/jjjsood/FocusRailPhantom?include_prereleases&style=for-the-badge&logo=github&color=ea7b40"></a>
+  <a href="https://github.com/jjjsood/FocusRailPhantom/actions/workflows/check.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/jjjsood/FocusRailPhantom/check.yml?branch=develop&style=for-the-badge&logo=githubactions&logoColor=white&label=build"></a>
+  <a href="LICENSE"><img alt="License: GPL v3" src="https://img.shields.io/badge/license-GPLv3-ea7b40?style=for-the-badge"></a>
+  <img alt="Platforms: Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-ea7b40?style=for-the-badge">
+</p>
 
 A simulated macro focus rail and camera, a device of its own: a program that
 shoots focus stacks can be tried and tested against it without any hardware. It
@@ -6,6 +13,14 @@ imitates no real device.
 
 It runs a stack by itself and writes the photos, or it serves the rail and the
 camera on a local port for another program to drive.
+
+![Three shots of one stack: the focus moves from the front of the beetle to the back](docs/images/stack-frames.jpg)
+
+*Three shots of the first stack below, converted to sRGB for the screen: the
+focus moves from the front to the back.
+Model [Cicindela campestris](https://sketchfab.com/3d-models/cicindela-campestris-b13a625c2e3b4b6aa26a27711a0cac39)
+by DiNArDa, [CC-BY-4.0](http://creativecommons.org/licenses/by/4.0/), see the
+[attribution](crates/focusrailphantom/scenes/cicindela_campestris_front/ATTRIBUTION.txt).*
 
 ## Getting it
 
