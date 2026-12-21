@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Each test file uses its own share of these.
+#![allow(dead_code)]
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+pub const WIDTH: u32 = 64;
+pub const HEIGHT: u32 = 48;
+
+/// An empty folder of this test's own.
+pub fn tmp_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("remove the old folder");
+    }
+    fs::create_dir_all(&dir).expect("create the folder");
+    dir
+}
+
+/// Writes a small scene under `parent`: two textured planes 1 mm before and
+/// behind the focus, so it takes photos from about -1 mm to 1 mm. Its sensor is
+/// small enough for the swing of a shipped rail to show.
+pub fn scene_dir(parent: &Path) -> PathBuf {
+    let dir = parent.join("scene");
+    fs::create_dir_all(&dir).expect("create the scene folder");
+    let meta = format!(
+        r#"{{"resolution": [{WIDTH}, {HEIGHT}],
+            "camera": {{"focal_mm": 100, "sensor_width_mm": 0.2, "focus_m": 0.12}},
+            "image": {{"file": "image.png"}},
+            "depth": {{"file": "depth.f32", "background": 1e10}}}}"#
+    );
+    fs::write(dir.join("scene.json"), meta).expect("write scene.json");
+
+    let pixels = || (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y)));
+    let samples: Vec<u8> = pixels()
+        .flat_map(|(x, y)| {
+            // Grey noise in blocks of two pixels.
+            let v = (x / 2).wrapping_mul(73_856_093) ^ (y / 2).wrapping_mul(19_349_663);
+            let grey = ((v ^ (v >> 13)).wrapping_mul(1_274_126_177) >> 16) as u16;
+            [grey; 3].map(u16::to_be_bytes).concat()
+        })
+        .collect();
+    let file = File::create(dir.join("image.png")).expect("create image.png");
+    let mut encoder = png::Encoder::new(file, WIDTH, HEIGHT);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Sixteen);
+    let mut writer = encoder.write_header().expect("PNG header");
+    writer.write_image_data(&samples).expect("PNG data");
+    writer.finish().expect("PNG end");
+
+    let depth: Vec<u8> = pixels()
+        .flat_map(|(x, _)| (if x < WIDTH / 2 { 0.119f32 } else { 0.121 }).to_le_bytes())
+        .collect();
+    fs::write(dir.join("depth.f32"), depth).expect("write depth.f32");
+    dir
+}
+
+pub fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_focusrailphantom-cli"))
+        .args(args)
+        .output()
+        .expect("run the program")
+}
+
+/// A path as an argument of the program.
+pub fn text(path: &Path) -> &str {
+    path.to_str().expect("a UTF-8 path")
+}
+
+/// Runs a stack of `scene` into `out`, with `flags` as one string of arguments.
+pub fn stack(scene: &Path, out: &Path, flags: &str) -> Output {
+    let mut args = vec!["--scene", text(scene), "--out", text(out)];
+    args.extend(flags.split_whitespace());
+    run(&args)
+}
+
+/// The files of a stack of `shots` photos, in the order [`files`] lists them.
+pub fn outputs(shots: usize) -> Vec<String> {
+    let mut names: Vec<String> = (1..=shots).map(|n| format!("shot_{n:04}.png")).collect();
+    names.push("timing.csv".to_owned());
+    names
+}
+
+pub fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The names of the files in `dir`, in order.
+pub fn files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("read the folder")
+        .map(|entry| {
+            let name = entry.expect("read the folder").file_name();
+            name.into_string().expect("a UTF-8 name")
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The records of `dir`'s timing file, each a list of its fields; the header is
+/// checked and left out.
+pub fn rows(dir: &Path) -> Vec<Vec<String>> {
+    let text = fs::read_to_string(dir.join("timing.csv")).expect("timing.csv");
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some(
+            "shot,file,commanded_nm,reached_nm,move_start_s,move_end_s,fire_s,\
+             exposure_start_s,exposure_end_s,residual_nm"
+        )
+    );
+    lines
+        .map(|line| line.split(',').map(str::to_owned).collect())
+        .collect()
+}

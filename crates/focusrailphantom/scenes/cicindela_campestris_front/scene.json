@@ -1,0 +1,127 @@
+{
+  "resolution": [
+    960,
+    640
+  ],
+  "blender_version": "Blender 5.2.5 LTS",
+  "camera": {
+    "focal_mm": 175.5,
+    "sensor_width_mm": 6.1525,
+    "position_m": [
+      -0.119531,
+      -2.62739,
+      0.484755
+    ],
+    "target_m": [
+      -0.07204,
+      -2.450153,
+      0.465469
+    ],
+    "focus_m": 0.1845,
+    "rail_axis": [
+      0.2574036086013929,
+      0.960633454289974,
+      -0.10453109000624237
+    ],
+    "projection": "perspective pinhole of focal length focal_mm, square pixels, sensor_width_mm across the longer image side; the aperture is a disc of diameter focal_mm / f_number at the projection centre, so a point at planar distance d with focus at s blurs over (focal_mm / f_number) * focal_mm * |d - s| / (d * s) on the sensor, all lengths in mm",
+    "rail": "a reference's camera stands at position_m + rail_offset_m * rail_axis, looks along rail_axis and focuses focus_m from itself"
+  },
+  "image": {
+    "file": "image.png",
+    "encoding": "16-bit linear RGB, 65535 = 1.0, pinhole (no defocus)",
+    "clipped_fraction": 1.1393229166666667e-05
+  },
+  "depth": {
+    "file": "depth.f32",
+    "format": "float32 little-endian, rows from the top, no header",
+    "convention": "planar distance along the view axis from position_m",
+    "units": "m",
+    "background": 10000000000.0
+  },
+  "references": [
+    {
+      "file": "references/f15.6/frame_000.png",
+      "f_number": 15.6,
+      "rail_offset_m": -0.0025000000000000022,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f15.6/frame_001.png",
+      "f_number": 15.6,
+      "rail_offset_m": -0.0016666666666666774,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f15.6/frame_002.png",
+      "f_number": 15.6,
+      "rail_offset_m": -0.0008333333333333248,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f15.6/frame_003.png",
+      "f_number": 15.6,
+      "rail_offset_m": 0.0,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f15.6/frame_004.png",
+      "f_number": 15.6,
+      "rail_offset_m": 0.0008333333333333248,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f15.6/frame_005.png",
+      "f_number": 15.6,
+      "rail_offset_m": 0.0016666666666666774,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f15.6/frame_006.png",
+      "f_number": 15.6,
+      "rail_offset_m": 0.0025000000000000022,
+      "clipped_fraction": 6.510416666666667e-06
+    },
+    {
+      "file": "references/f7.8/frame_000.png",
+      "f_number": 7.8,
+      "rail_offset_m": -0.0025000000000000022,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f7.8/frame_001.png",
+      "f_number": 7.8,
+      "rail_offset_m": -0.0016666666666666774,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f7.8/frame_002.png",
+      "f_number": 7.8,
+      "rail_offset_m": -0.0008333333333333248,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f7.8/frame_003.png",
+      "f_number": 7.8,
+      "rail_offset_m": 0.0,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f7.8/frame_004.png",
+      "f_number": 7.8,
+      "rail_offset_m": 0.0008333333333333248,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f7.8/frame_005.png",
+      "f_number": 7.8,
+      "rail_offset_m": 0.0016666666666666774,
+      "clipped_fraction": 0.0
+    },
+    {
+      "file": "references/f7.8/frame_006.png",
+      "f_number": 7.8,
+      "rail_offset_m": 0.0025000000000000022,
+      "clipped_fraction": 1.6276041666666668e-06
+    }
+  ]
+}

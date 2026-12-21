@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-only
+description = "A short, fine lead-screw rail for high magnification: small steps, slow, little slack."
+# Vertical in the picture.
+shake_direction_rad = 1.5707963267948966
+
+[rail]
+step_nm = 625
+top_speed_nm_per_s = 2_000_000.0
+acceleration_nm_per_s2 = 8_000_000.0
+backlash_nm = 5_000
+low_stop_nm = 0
+high_stop_nm = 40_000_000
+settle_amplitude_nm = 2_000.0
+settle_time_constant_s = 0.15

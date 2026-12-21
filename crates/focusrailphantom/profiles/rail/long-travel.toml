@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-only
+description = "A long, coarse rail for larger subjects: fast and far, with more slack and longer swinging."
+# Vertical in the picture.
+shake_direction_rad = 1.5707963267948966
+
+[rail]
+step_nm = 10_000
+top_speed_nm_per_s = 15_000_000.0
+acceleration_nm_per_s2 = 40_000_000.0
+backlash_nm = 60_000
+low_stop_nm = 0
+high_stop_nm = 250_000_000
+settle_amplitude_nm = 20_000.0
+settle_time_constant_s = 0.35

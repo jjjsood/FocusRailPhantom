@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-only
+description = "An entry-level body with a small buffer and a slow card: a long stack soon waits for the card."
+
+[camera]
+shutter_lag_s = 0.12
+exposure_s = 0.02
+buffer_shots = 6
+write_s = 0.9
+card_shots = 800
+# Charges are in milliampere-seconds, so that every drain is a whole number.
+battery_capacity = 3_600_000.0
+drain_per_shot = 2_500.0
+drain_per_s_awake = 200.0
+drain_per_s_asleep = 1.0
+sleep_after_s = 30.0
+wake_s = 1.2
+
+[lens]
+min_f_number = 3.5
+max_f_number = 22.0

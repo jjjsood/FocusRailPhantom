@@ -9,3 +9,7 @@ license = "GPL-3.0-only"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+
+# The image tests blur full-size photos, minutes each without optimisation.
+[profile.test]
+opt-level = 3
