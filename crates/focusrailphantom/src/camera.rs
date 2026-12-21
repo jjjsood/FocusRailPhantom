@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! A still camera that takes time to shoot, recharge, write and wake.
+
+use std::collections::VecDeque;
+use std::error::Error;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use crate::ParamError;
+use crate::clock::Clock;
+
+#[cfg(test)]
+mod tests;
+
+/// What one camera can do. Durations are in seconds; charges are in the unit of
+/// the battery capacity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraParams {
+    /// From the release to the start of the exposure.
+    pub shutter_lag_s: f64,
+    pub exposure_s: f64,
+    /// From one flash to the next; `None` shoots without a flash.
+    pub flash_recycle_s: Option<f64>,
+    /// How many shots the write buffer holds.
+    pub buffer_shots: u32,
+    /// How long one shot takes from the buffer to the card.
+    pub write_s: f64,
+    /// How many shots the card holds.
+    pub card_shots: u64,
+    pub battery_capacity: f64,
+    pub drain_per_shot: f64,
+    pub drain_per_s_awake: f64,
+    pub drain_per_s_asleep: f64,
+    /// The idle time after which the camera falls asleep.
+    pub sleep_after_s: f64,
+    /// How long waking up takes.
+    pub wake_s: f64,
+}
+
+impl CameraParams {
+    /// Rejects the first value that no camera can run with.
+    pub fn validate(&self) -> Result<(), ParamError> {
+        self.timing().map(drop)
+    }
+
+    fn timing(&self) -> Result<Timing, ParamError> {
+        if self.buffer_shots == 0 {
+            return Err(ParamError {
+                field: "buffer_shots",
+                reason: "must hold at least one shot",
+            });
+        }
+        let charges = [
+            ("battery_capacity", self.battery_capacity),
+            ("drain_per_shot", self.drain_per_shot),
+            ("drain_per_s_awake", self.drain_per_s_awake),
+            ("drain_per_s_asleep", self.drain_per_s_asleep),
+        ];
+        let bad = |&(_, charge): &(_, f64)| !(charge.is_finite() && charge >= 0.0);
+        if let Some((field, _)) = charges.into_iter().find(bad) {
+            return Err(ParamError {
+                field,
+                reason: "must be a number that is not negative",
+            });
+        }
+        let duration = |field, seconds| {
+            Duration::try_from_secs_f64(seconds).map_err(|_| ParamError {
+                field,
+                reason: "must be a number of seconds that is not negative",
+            })
+        };
+        Ok(Timing {
+            lag: duration("shutter_lag_s", self.shutter_lag_s)?,
+            exposure: duration("exposure_s", self.exposure_s)?,
+            recycle: duration("flash_recycle_s", self.flash_recycle_s.unwrap_or(0.0))?,
+            write: duration("write_s", self.write_s)?,
+            sleep_after: duration("sleep_after_s", self.sleep_after_s)?,
+            wake: duration("wake_s", self.wake_s)?,
+        })
+    }
+}
+
+/// The durations of a configuration.
+#[derive(Debug, Clone, Copy)]
+struct Timing {
+    lag: Duration,
+    exposure: Duration,
+    /// Zero without a flash.
+    recycle: Duration,
+    write: Duration,
+    sleep_after: Duration,
+    wake: Duration,
+}
+
+/// One shot, as instants of the camera's clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Capture {
+    pub exposure_start: Duration,
+    pub exposure_end: Duration,
+    /// When the shot is fully written to the card.
+    pub on_card: Duration,
+}
+
+/// Why a camera is not ready yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// The previous shot's lag or exposure is running.
+    Exposing,
+    FlashRecharging,
+    BufferFull,
+    /// The camera is waking up.
+    Asleep,
+}
+
+/// Why a camera takes no shot until something about it changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    CardFull,
+    BatteryEmpty,
+}
+
+/// A fire that took no shot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FireError {
+    /// A fire at `until` finds this reason gone.
+    NotReady {
+        until: Duration,
+        reason: Wait,
+    },
+    Refused(Refusal),
+}
+
+impl fmt::Display for FireError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::NotReady { until, reason } => {
+                let reason = match reason {
+                    Wait::Exposing => "the camera is exposing",
+                    Wait::FlashRecharging => "the flash is recharging",
+                    Wait::BufferFull => "the buffer is full",
+                    Wait::Asleep => "the camera is waking up",
+                };
+                write!(f, "{reason}; ready at {until:?}")
+            }
+            Self::Refused(Refusal::CardFull) => f.write_str("the card is full"),
+            Self::Refused(Refusal::BatteryEmpty) => f.write_str("the battery is empty"),
+        }
+    }
+}
+
+impl Error for FireError {}
+
+#[derive(Debug)]
+struct State {
+    /// When each buffered shot lands on the card, oldest first.
+    writing: VecDeque<Duration>,
+    /// When the latest shot's exposure ends.
+    exposure_end: Duration,
+    /// When the flash has recharged.
+    flash_ready: Duration,
+    /// When the latest wake ends.
+    waking_until: Duration,
+    /// Where the idle time counts from: the latest of the last landing, flash
+    /// recharge, wake end and the camera's creation.
+    idle_since: Duration,
+    /// Shots taken, the buffered ones included.
+    taken: u64,
+    /// The charge left at `settled`.
+    battery: f64,
+    settled: Duration,
+}
+
+/// A simulated still camera on the clock `C`.
+#[derive(Debug)]
+pub struct Camera<C> {
+    params: CameraParams,
+    timing: Timing,
+    clock: Arc<C>,
+    state: Mutex<State>,
+}
+
+impl<C: Clock> Camera<C> {
+    /// A camera that is awake, with a full battery and an empty card.
+    pub fn new(params: CameraParams, clock: Arc<C>) -> Result<Self, ParamError> {
+        let timing = params.timing()?;
+        let now = clock.now();
+        let state = State {
+            writing: VecDeque::new(),
+            exposure_end: Duration::ZERO,
+            flash_ready: Duration::ZERO,
+            waking_until: Duration::ZERO,
+            idle_since: now,
+            taken: 0,
+            battery: params.battery_capacity,
+            settled: now,
+        };
+        Ok(Self {
+            params,
+            timing,
+            clock,
+            state: Mutex::new(state),
+        })
+    }
+
+    /// Takes a shot, or says why not. It never waits.
+    pub fn fire(&self) -> Result<Capture, FireError> {
+        let (mut state, now) = self.settle();
+        if state.battery <= 0.0 || state.battery < self.params.drain_per_shot {
+            return Err(FireError::Refused(Refusal::BatteryEmpty));
+        }
+        if state.taken >= self.params.card_shots {
+            return Err(FireError::Refused(Refusal::CardFull));
+        }
+        if now > self.sleeps_at(&state) {
+            state.waking_until = now.saturating_add(self.timing.wake);
+            state.idle_since = state.waking_until;
+            return Err(FireError::NotReady {
+                until: state.waking_until,
+                reason: Wait::Asleep,
+            });
+        }
+        let full = state.writing.len() >= self.params.buffer_shots as usize;
+        let oldest = state.writing.front().copied().filter(|_| full);
+        // Of two waits ending together the one listed last is reported.
+        let waits = [
+            (oldest.unwrap_or_default(), Wait::BufferFull),
+            (state.flash_ready, Wait::FlashRecharging),
+            (state.exposure_end, Wait::Exposing),
+            (state.waking_until, Wait::Asleep),
+        ];
+        let pending = waits.into_iter().filter(|&(until, _)| until > now);
+        if let Some((until, reason)) = pending.max_by_key(|&(until, _)| until) {
+            return Err(FireError::NotReady { until, reason });
+        }
+        let start = now.saturating_add(self.timing.lag);
+        let end = start.saturating_add(self.timing.exposure);
+        state.exposure_end = end;
+        state.flash_ready = start.saturating_add(self.timing.recycle);
+        // The card takes one shot at a time.
+        let previous = state.writing.back().copied().unwrap_or_default();
+        let on_card = end.max(previous).saturating_add(self.timing.write);
+        state.writing.push_back(on_card);
+        state.idle_since = on_card.max(state.flash_ready);
+        state.taken += 1;
+        state.battery -= self.params.drain_per_shot;
+        Ok(Capture {
+            exposure_start: start,
+            exposure_end: end,
+            on_card,
+        })
+    }
+
+    /// The charge left at this instant.
+    pub fn battery(&self) -> f64 {
+        self.settle().0.battery
+    }
+
+    /// The state brought up to this instant.
+    fn settle(&self) -> (MutexGuard<'_, State>, Duration) {
+        let mut state = self.lock();
+        let now = self.clock.now();
+        while state.writing.front().is_some_and(|&landing| landing <= now) {
+            state.writing.pop_front();
+        }
+        let sleeps_at = self.sleeps_at(&state);
+        let awake = now.min(sleeps_at).saturating_sub(state.settled);
+        let asleep = now.saturating_sub(state.settled.max(sleeps_at));
+        let drained = awake.as_secs_f64() * self.params.drain_per_s_awake
+            + asleep.as_secs_f64() * self.params.drain_per_s_asleep;
+        state.battery = (state.battery - drained).max(0.0);
+        state.settled = now;
+        (state, now)
+    }
+
+    /// The camera is asleep after this instant unless something happens first.
+    fn sleeps_at(&self, state: &State) -> Duration {
+        state.idle_since.saturating_add(self.timing.sleep_after)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .expect("no holder of the camera state panics")
+    }
+}

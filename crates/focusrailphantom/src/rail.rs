@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::ParamError;
 use crate::clock::Clock;
 
 #[cfg(test)]
@@ -89,23 +90,6 @@ impl RailParams {
         (low, high)
     }
 }
-
-/// A parameter a rail cannot be built from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ParamError {
-    /// The name of the [`RailParams`] field.
-    pub field: &'static str,
-    /// What that field must be.
-    pub reason: &'static str,
-}
-
-impl fmt::Display for ParamError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.field, self.reason)
-    }
-}
-
-impl Error for ParamError {}
 
 /// Why a rail refused or ended a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
