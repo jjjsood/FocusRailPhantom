@@ -47,6 +47,12 @@ impl CameraParams {
         self.timing().map(drop)
     }
 
+    /// Whether `charge` is too little for a shot: none, or less than a shot
+    /// drains.
+    pub fn too_low_to_shoot(&self, charge: f64) -> bool {
+        charge <= 0.0 || charge < self.drain_per_shot
+    }
+
     fn timing(&self) -> Result<Timing, ParamError> {
         if self.buffer_shots == 0 {
             return Err(ParamError {
@@ -266,7 +272,7 @@ impl<C: Clock> Camera<C> {
         if state.no_answer {
             return Err(FireError::NoAnswer);
         }
-        if state.battery <= 0.0 || state.battery < self.params.drain_per_shot {
+        if self.params.too_low_to_shoot(state.battery) {
             return Err(FireError::Refused(Refusal::BatteryEmpty));
         }
         if state.taken >= state.card_shots {
@@ -306,21 +312,17 @@ impl<C: Clock> Camera<C> {
 
     /// Sets `fault`; on a camera that has it already, this changes nothing.
     pub fn set_fault(&self, fault: CameraFault) {
-        self.switch_fault(fault, true);
+        *self.lock().fault(fault) = true;
     }
 
     /// Clears `fault`; on a camera without it, this changes nothing.
     pub fn clear_fault(&self, fault: CameraFault) {
-        self.switch_fault(fault, false);
+        *self.lock().fault(fault) = false;
     }
 
     /// Whether `fault` is set.
     pub fn has_fault(&self, fault: CameraFault) -> bool {
         *self.lock().fault(fault)
-    }
-
-    fn switch_fault(&self, fault: CameraFault, set: bool) {
-        *self.lock().fault(fault) = set;
     }
 
     /// Sets the charge left at this instant, in the unit of the battery

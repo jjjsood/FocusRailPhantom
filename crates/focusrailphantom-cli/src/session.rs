@@ -268,7 +268,7 @@ impl Session {
         } else {
             None
         };
-        let drain = self.device.camera.camera.drain_per_shot;
+        let params = &self.device.camera.camera;
         let set = |fault: &Fault| {
             let (rail, camera) = fault.parts();
             rail.is_some_and(|f| models.rail.has_fault(f))
@@ -278,7 +278,7 @@ impl Session {
             powered: models.rail.powered(),
             position,
             end_stop,
-            battery_empty: status.battery <= 0.0 || status.battery < drain,
+            battery_empty: params.too_low_to_shoot(status.battery),
             card_full: status.card_free == 0,
             faults: Fault::ALL.into_iter().filter(set).collect(),
         }

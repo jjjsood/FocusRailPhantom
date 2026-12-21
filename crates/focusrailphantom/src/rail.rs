@@ -432,21 +432,17 @@ impl<C: Clock> Rail<C> {
     /// its end, and its call returns [`RailError::NoAnswer`] if the fault is
     /// still set then.
     pub fn set_fault(&self, fault: RailFault) {
-        self.switch_fault(fault, true);
+        *self.lock().fault(fault) = true;
     }
 
     /// Clears `fault`; on a rail without it, this changes nothing.
     pub fn clear_fault(&self, fault: RailFault) {
-        self.switch_fault(fault, false);
+        *self.lock().fault(fault) = false;
     }
 
     /// Whether `fault` is set.
     pub fn has_fault(&self, fault: RailFault) -> bool {
         *self.lock().fault(fault)
-    }
-
-    fn switch_fault(&self, fault: RailFault, set: bool) {
-        *self.lock().fault(fault) = set;
     }
 
     /// Whether the power is on.

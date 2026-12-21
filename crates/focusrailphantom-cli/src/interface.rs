@@ -314,7 +314,7 @@ fn travel(session: &Session, claim: Result<Travel<'_>, RailError>, target: Targe
     };
     let mut fields = json!({ "position_nm": moved.position_nm });
     match (target, moved.outcome) {
-        // The stop that was asked for is what a drive into it is for.
+        // A drive into an end stop succeeds by reaching it.
         (Target::EndStop(side), Err(RailError::EndStop(reached))) if reached == side => {
             fields["side"] = side_name(side).into();
             Answer::ok(fields)

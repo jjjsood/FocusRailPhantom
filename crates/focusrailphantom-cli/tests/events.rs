@@ -325,10 +325,9 @@ fn typed_words_match_requests() {
         "end_stop_high",
         "empty_battery",
         "fill_card",
-    ]
-    .into_iter()
-    .chain(["power_off", "power_on"])
-    {
+        "power_off",
+        "power_on",
+    ] {
         assert!(listed.contains(event), "{listed}");
     }
     for fault in FAULTS {
