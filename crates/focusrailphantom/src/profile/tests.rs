@@ -208,7 +208,7 @@ fn out_of_range_field_reports_value_and_range() {
         not_negative("camera.sleep_after_s", SECONDS),
         not_negative("camera.wake_s", SECONDS),
         positive("lens.min_f_number"),
-        // The smallest lowest f-number also lets the largest equal it.
+        // 2.8 equals this profile's min_f_number: the bound is inclusive.
         ("lens.max_f_number", "2.8", &["inf", "nan"], AT_LEAST_MIN),
     ];
     for (path, loads, refused, reason) in bounds {
