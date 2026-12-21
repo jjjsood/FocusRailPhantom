@@ -28,7 +28,8 @@ by DiNArDa, [CC-BY-4.0](http://creativecommons.org/licenses/by/4.0/), see the
 
 The [releases page](https://github.com/jjjsood/FocusRailPhantom/releases) has one
 archive per system. Each holds one folder with the program, the licence, this
-file and `example_client.py`.
+file, `example_client.py`, and the scene's licence and credits as
+`scene-LICENSE.txt` and `scene-ATTRIBUTION.txt`.
 
 | System | Archive |
 | --- | --- |
@@ -45,18 +46,19 @@ xattr -d com.apple.quarantine focusrailphantom-cli
 
 ### The scene
 
-The photos show a shipped scene, `cicindela_campestris_front`, which a download
-does not contain. The first run fetches it, about 5.5 MB, into
-`scenes/cicindela_campestris_front/` beside the program. That needs the network
-and `curl`, which Windows, macOS and most Linux systems bring along.
+The photos show a shipped scene, `cicindela_campestris_front`. It is compiled
+into the library and so into the program, which it makes about 5.5 MB larger:
+nothing is fetched and no scene folder has to be there. Its licence and credits
+are in the scene folder's
+[`LICENSE`](crates/focusrailphantom/scenes/cicindela_campestris_front/LICENSE)
+and
+[`ATTRIBUTION.txt`](crates/focusrailphantom/scenes/cicindela_campestris_front/ATTRIBUTION.txt).
 
-If that does not work, the error lists the five files, their addresses and the
-folder to put them in. They are `scene.json`, `image.png`, `depth.f32`,
-`LICENSE` and `ATTRIBUTION.txt` from
-`https://raw.githubusercontent.com/jjjsood/FocusRailPhantom/v<version>/crates/focusrailphantom/scenes/cicindela_campestris_front/`.
-A folder of your own works too: pass it as `--scene <folder>`. To fetch from a
-mirror or a local folder instead, set `FOCUSRAILPHANTOM_SCENE_URL` to the address
-of the folder that holds `cicindela_campestris_front/`.
+A folder of your own works too: pass it as `--scene <folder>`. A folder
+`scenes/cicindela_campestris_front/` beside the program is read instead of the
+compiled-in scene. If there is none and `FOCUSRAILPHANTOM_SCENE_URL` names the
+address of a folder that holds `cicindela_campestris_front/`, the program
+downloads the scene from there into that place with `curl`.
 
 ### From source
 
@@ -69,9 +71,8 @@ cargo build --release
 ```
 
 The program is `target/release/focusrailphantom-cli`; write that where the
-commands below say `./focusrailphantom-cli`. It reads the scene from the source
-folder and downloads nothing. Use a `--release` build: without it a photo takes
-more than a minute to compute.
+commands below say `./focusrailphantom-cli`. Use a `--release` build: without it
+a photo takes more than a minute to compute.
 
 ## A first stack
 
@@ -193,10 +194,11 @@ The `focusrailphantom` crate gives a program the same parts to drive itself:
   time pass only when waited for or advanced.
 
 `Rail` and `Camera` take faults with `set_fault` and `clear_fault`.
-`Scene::shipped` reads a shipped scene from the crate's source folder, which has
-to stay where it was built. The command line program looks for
-`scenes/<name>/` beside itself first, and downloads it there when neither folder
-has it.
+The shipped scene is compiled into the library: `Scene::shipped` reads no file,
+and a program that uses it grows by about 5.5 MB. The scene's licence and
+credits are in `LICENSE` and `ATTRIBUTION.txt` of
+[its folder](crates/focusrailphantom/scenes/cicindela_campestris_front/); pass
+them on with such a program.
 
 ## Licence
 

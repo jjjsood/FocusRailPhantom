@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Finds a shipped scene: beside the program, in the library's source folder, or
-//! by downloading it beside the program.
+//! Finds a shipped scene: beside the program, compiled into the library, or by
+//! downloading it beside the program.
 
 use std::path::Path;
 use std::process::{self, Command};
@@ -25,9 +25,8 @@ const SCENES_URL: &str = concat!(
 );
 
 /// The shipped scene `name`: `scenes/<name>` beside the program, else the one
-/// in the library's source folder, else downloaded beside the program.
-/// `FOCUSRAILPHANTOM_SCENE_URL` names another address to download from and
-/// passes over the source folder.
+/// compiled into the library. `FOCUSRAILPHANTOM_SCENE_URL` names an address to
+/// download from instead of the compiled scene.
 pub(crate) fn shipped(name: &str) -> Result<Scene, String> {
     if !Scene::names().contains(&name) {
         return Scene::shipped(name).map_err(|e| e.to_string());

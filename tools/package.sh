@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Usage: tools/package.sh [tag]
 #
-# Packs the release build for this system into target/dist/. The program
-# downloads its scene from the tag `v<its version>`, so a tag has to be that.
+# Packs the release build for this system into target/dist/. The archive's
+# README links to the tag `v<the version>`, so a tag has to be that.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -36,6 +36,10 @@ rm -rf "${dist:?}"
 mkdir -p "$dist/$name"
 cp "${CARGO_TARGET_DIR:-target}/release/focusrailphantom-cli$exe" \
   LICENSE docs/example_client.py "$dist/$name/"
+# The program holds the scene, so its licence and credits travel with it.
+scene=crates/focusrailphantom/scenes/cicindela_campestris_front
+cp "$scene/LICENSE" "$dist/$name/scene-LICENSE.txt"
+cp "$scene/ATTRIBUTION.txt" "$dist/$name/scene-ATTRIBUTION.txt"
 # The archive holds no docs/ and no crates/, so those links go to the repository.
 sed -E -e "s#\]\(docs/images/#](https://raw.githubusercontent.com/jjjsood/FocusRailPhantom/v$version/docs/images/#g" \
     -e "s#\]\((docs|crates)/#](https://github.com/jjjsood/FocusRailPhantom/blob/v$version/\1/#g" \

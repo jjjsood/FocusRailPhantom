@@ -44,6 +44,9 @@ unpacked=("$work"/unpack/*)
 folder="${unpacked[0]}"
 program="$folder/focusrailphantom-cli"
 [ ! -f "$program.exe" ] || program="$program.exe"
+for file in scene-LICENSE.txt scene-ATTRIBUTION.txt; do
+  [ -s "$folder/$file" ] || fail "$file is not in the archive"
+done
 
 cd "$work/run"
 FOCUSRAILPHANTOM_SCENE_URL="file://$scenes" "$program" serve --port 0 \
