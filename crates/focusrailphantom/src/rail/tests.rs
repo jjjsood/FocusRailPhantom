@@ -905,3 +905,38 @@ fn power_and_set_faults_can_be_read() {
     assert_eq!(rail.move_by(10), Err(RailError::MoveRefused));
     assert!(!rail.has_fault(RailFault::RefuseMove));
 }
+
+#[test]
+fn a_rail_is_placed_without_a_move() {
+    let (rail, clock) = reversed_rail();
+    let now = clock.now();
+    rail.power_off().unwrap();
+    rail.power_on().unwrap();
+    rail.set_fault(RailFault::RefuseMove);
+
+    assert_eq!(rail.place(704), Ok(()));
+    assert_eq!(positions(&rail), (Some(707), 707));
+    assert_eq!(rail.residual_amplitude_nm(), 0.0);
+    assert_eq!(clock.now(), now);
+    // Placing is no move: the refusal still waits for one.
+    assert!(rail.has_fault(RailFault::RefuseMove));
+
+    // In the backlash above the high stop the carriage stays at the stop.
+    assert_eq!(rail.place(100_000_040), Ok(()));
+    assert_eq!(positions(&rail), (Some(100_000_040), 100_000_000));
+
+    let before = readings(&rail, &*clock);
+    assert_eq!(rail.place(i64::MIN), Err(RailError::EndStop(Side::Low)));
+    assert_eq!(rail.place(i64::MAX), Err(RailError::EndStop(Side::High)));
+    assert_eq!(readings(&rail, &*clock), before);
+    rail.power_off().unwrap();
+    assert_eq!(rail.place(0), Err(RailError::PoweredOff));
+    rail.set_fault(RailFault::NoAnswer);
+    assert_eq!(rail.place(0), Err(RailError::NoAnswer));
+    assert_eq!(rail.carriage_nm(), before.1);
+
+    let (rail, _, handle) = under_way(params(), 5_000_000);
+    assert_eq!(rail.place(0), Err(RailError::Busy));
+    rail.power_off().unwrap();
+    assert_eq!(handle.join().unwrap(), Err(RailError::PoweredOff));
+}

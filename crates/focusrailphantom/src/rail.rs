@@ -370,6 +370,31 @@ impl<C: Clock> Rail<C> {
         self.travel(state, target)
     }
 
+    /// Puts the carriage and the counted position at the whole microstep
+    /// nearest to `position_nm`, as if the rail had been left standing there:
+    /// nothing moves, no time passes, and no swing is left. Above the high end
+    /// stop, within the backlash, the carriage stays at the stop.
+    ///
+    /// The first that applies is returned, and then nothing changes:
+    /// [`RailError::NoAnswer`], then `PoweredOff`, `Busy`, and `EndStop` outside
+    /// the travel.
+    pub fn place(&self, position_nm: i64) -> Result<(), RailError> {
+        let mut state = self.ready()?;
+        let steps = nearest_step(position_nm, self.params.step_nm);
+        let (low, high) = self.params.step_range();
+        if steps < low {
+            return Err(RailError::EndStop(Side::Low));
+        }
+        if steps > high {
+            return Err(RailError::EndStop(Side::High));
+        }
+        state.motor_steps = steps;
+        state.carriage_nm = (steps * self.params.step_nm).min(self.params.high_stop_nm);
+        state.homed = true;
+        state.halted = None;
+        Ok(())
+    }
+
     /// Drives to the low end stop, after which the counted position is known
     /// again. Reasons against it are reported in the order of
     /// [`move_to`](Self::move_to), without [`NotHomed`](RailError::NotHomed).
@@ -450,16 +475,24 @@ impl<C: Clock> Rail<C> {
         self.lock().powered
     }
 
-    /// The state of a rail that can take a move.
-    fn idle(&self) -> Result<MutexGuard<'_, State>, RailError> {
-        let mut state = self.lock();
+    /// The state of a rail that answers, has power and stands.
+    fn ready(&self) -> Result<MutexGuard<'_, State>, RailError> {
+        let state = self.lock();
         if state.no_answer {
             Err(RailError::NoAnswer)
         } else if !state.powered {
             Err(RailError::PoweredOff)
         } else if state.active.is_some() {
             Err(RailError::Busy)
-        } else if std::mem::take(&mut state.refuse_move) {
+        } else {
+            Ok(state)
+        }
+    }
+
+    /// The state of a rail that can take a move.
+    fn idle(&self) -> Result<MutexGuard<'_, State>, RailError> {
+        let mut state = self.ready()?;
+        if std::mem::take(&mut state.refuse_move) {
             Err(RailError::MoveRefused)
         } else {
             Ok(state)
