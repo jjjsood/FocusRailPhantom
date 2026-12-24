@@ -96,10 +96,10 @@ pub enum TurntableError {
     /// The target lies beyond a limit: the table is at it.
     Limit(Side),
     /// The turntable refused this one move, by
-    /// [`RailFault::RefuseMove`](crate::rail::RailFault::RefuseMove).
+    /// [`RailFault::RefuseMove`].
     MoveRefused,
     /// The turntable answers no command, by
-    /// [`RailFault::NoAnswer`](crate::rail::RailFault::NoAnswer).
+    /// [`RailFault::NoAnswer`].
     NoAnswer,
 }
 

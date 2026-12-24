@@ -7,12 +7,13 @@
   <img alt="Platforms: Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-ea7b40?style=for-the-badge">
 </p>
 
-A simulated macro focus rail and camera, a device of its own: a program that
-shoots focus stacks can be tried and tested against it without any hardware. It
-imitates no real device.
+A simulated macro focus rail, turntable and camera, a device of its own: a
+program that shoots focus stacks can be tried and tested against it without any
+hardware. It imitates no real device.
 
 It runs a stack by itself and writes the photos, or it serves the rail and the
-camera on a local port for another program to drive.
+camera on a local port for another program to drive. The turntable is part of
+the Rust library only.
 
 ![Three shots of one stack: the focus moves from the front of the beetle to the back](docs/images/stack-frames.jpg)
 
