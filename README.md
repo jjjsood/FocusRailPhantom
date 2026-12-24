@@ -188,12 +188,18 @@ The `focusrailphantom` crate gives a program the same parts to drive itself:
 - `rail::Rail` moves, homes, stops and loses power.
 - `turntable::Turntable` does the same for a table that turns, with angles in
   whole microdegrees.
-- `camera::Camera` fires, or says why it took no shot; it never waits.
+- `camera::Camera` fires, or says why it took no shot; it never waits. It
+  lists its exposure times with `offered_exposures` and takes one of them with
+  `set_exposure`, from the next shot on. `offer_exposures` hands it a list, such
+  as a profile's `offered_exposures_s`; without one it offers its `exposure_s`
+  only.
 - `image::Scene` renders the photo for a rail offset, lens and aperture.
 - `profile::RailProfile`, `profile::CameraProfile` and
   `profile::TurntableProfile` load shipped or TOML profiles. The shipped
   turntable profile lies in
   [`crates/focusrailphantom/profiles/turntable/`](crates/focusrailphantom/profiles/turntable/).
+  A camera profile may list its exposure times in seconds, in ascending order,
+  in the top-level key `offered_exposures_s`; `exposure_s` must be one of them.
 - `clock::RealClock` runs the devices in real time; `clock::VirtualClock` lets
   time pass only when waited for or advanced.
 

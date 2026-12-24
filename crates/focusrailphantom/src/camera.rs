@@ -22,6 +22,7 @@ mod tests;
 pub struct CameraParams {
     /// From the release to the start of the exposure.
     pub shutter_lag_s: f64,
+    /// The exposure time until another one is set.
     pub exposure_s: f64,
     /// From one flash to the next; `None` shoots without a flash.
     pub flash_recycle_s: Option<f64>,
@@ -81,7 +82,7 @@ impl CameraParams {
         };
         Ok(Timing {
             lag: duration("shutter_lag_s", self.shutter_lag_s)?,
-            exposure: duration("exposure_s", self.exposure_s)?,
+            start_exposure: duration("exposure_s", self.exposure_s)?,
             recycle: duration("flash_recycle_s", self.flash_recycle_s.unwrap_or(0.0))?,
             write: duration("write_s", self.write_s)?,
             sleep_after: duration("sleep_after_s", self.sleep_after_s)?,
@@ -94,12 +95,42 @@ impl CameraParams {
 #[derive(Debug, Clone, Copy)]
 struct Timing {
     lag: Duration,
-    exposure: Duration,
+    /// The exposure time a camera starts with.
+    start_exposure: Duration,
     /// Zero without a flash.
     recycle: Duration,
     write: Duration,
     sleep_after: Duration,
     wake: Duration,
+}
+
+/// `times_s` as durations, if they make a list that offers `exposure`.
+pub(crate) fn exposure_list(
+    times_s: &[f64],
+    exposure: Duration,
+) -> Result<Vec<Duration>, ParamError> {
+    // The rules hold for the durations: rounding can end at zero or make two
+    // times one.
+    let times: Option<Vec<Duration>> = times_s
+        .iter()
+        .map(|&seconds| Duration::try_from_secs_f64(seconds).ok())
+        .collect();
+    let times = times
+        .filter(|times| {
+            times.first().is_some_and(|first| !first.is_zero())
+                && times.is_sorted_by(|earlier, later| earlier < later)
+        })
+        .ok_or(ParamError {
+            field: "offered_exposures_s",
+            reason: "must list at least one exposure time, all positive and in ascending order",
+        })?;
+    if !times.contains(&exposure) {
+        return Err(ParamError {
+            field: "exposure_s",
+            reason: "must be one of the offered exposure times",
+        });
+    }
+    Ok(times)
 }
 
 /// One shot, as instants of the camera's clock.
@@ -176,6 +207,20 @@ impl fmt::Display for FireError {
 
 impl Error for FireError {}
 
+/// An exposure time that the camera does not offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExposureNotOffered {
+    pub time: Duration,
+}
+
+impl fmt::Display for ExposureNotOffered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the camera offers no exposure time of {:?}", self.time)
+    }
+}
+
+impl Error for ExposureNotOffered {}
+
 /// What a camera reports about itself at one instant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraStatus {
@@ -194,6 +239,10 @@ pub struct CameraStatus {
 
 #[derive(Debug)]
 struct State {
+    /// The exposure times a caller can set, ascending.
+    offered: Vec<Duration>,
+    /// The exposure time of the next shot.
+    exposure: Duration,
     /// When each buffered shot lands on the card, oldest first.
     writing: VecDeque<Duration>,
     /// When the latest shot's exposure ends.
@@ -240,6 +289,8 @@ impl<C: Clock> Camera<C> {
         let timing = params.timing()?;
         let now = clock.now();
         let state = State {
+            offered: vec![timing.start_exposure],
+            exposure: timing.start_exposure,
             writing: VecDeque::new(),
             exposure_end: Duration::ZERO,
             flash_ready: Duration::ZERO,
@@ -293,7 +344,7 @@ impl<C: Clock> Camera<C> {
             return Err(FireError::Misfire);
         }
         let start = now.saturating_add(self.timing.lag);
-        let end = start.saturating_add(self.timing.exposure);
+        let end = start.saturating_add(state.exposure);
         state.exposure_end = end;
         state.flash_ready = start.saturating_add(self.timing.recycle);
         // The card takes one shot at a time.
@@ -329,6 +380,34 @@ impl<C: Clock> Camera<C> {
     /// capacity; below zero counts as empty.
     pub fn set_battery(&self, charge: f64) {
         self.settle().0.battery = charge.max(0.0);
+    }
+
+    /// Offers the exposure times `times_s`, in seconds and ascending order, in
+    /// place of those offered so far. The current exposure time must be among
+    /// them. A refused list changes nothing.
+    pub fn offer_exposures(&self, times_s: &[f64]) -> Result<(), ParamError> {
+        let mut state = self.lock();
+        state.offered = exposure_list(times_s, state.exposure)?;
+        Ok(())
+    }
+
+    /// The exposure times that can be set, ascending. Until a list is
+    /// [offered](Self::offer_exposures) that is
+    /// [`CameraParams::exposure_s`] alone.
+    pub fn offered_exposures(&self) -> Vec<Duration> {
+        self.lock().offered.clone()
+    }
+
+    /// Sets the exposure time from the next shot on; a running exposure keeps
+    /// its end. It neither wakes the camera nor counts as activity, and it is
+    /// taken also while the camera can take no shot.
+    pub fn set_exposure(&self, time: Duration) -> Result<(), ExposureNotOffered> {
+        let mut state = self.lock();
+        if !state.offered.contains(&time) {
+            return Err(ExposureNotOffered { time });
+        }
+        state.exposure = time;
+        Ok(())
     }
 
     /// Sets how many more shots the card holds. The shots still in the buffer

@@ -130,6 +130,11 @@ fn missing_field_is_named_for_every_field() {
                     .filter(|&(i, _)| i != number)
                     .map(|(_, line)| format!("{line}\n"))
                     .collect();
+                if key == "offered_exposures_s" {
+                    let profile = CameraProfile::from_toml(name, &cut).expect("no list");
+                    assert_eq!(profile.offered_exposures_s, None, "{name}");
+                    continue;
+                }
                 if key == "flash_recycle_s" {
                     let profile = CameraProfile::from_toml(name, &cut).expect("no flash");
                     assert_eq!(profile.camera.flash_recycle_s, None, "{name}");
@@ -169,7 +174,7 @@ fn with(text: &str, key: &str, value: &str) -> String {
 /// A shipped text that has the field at `path`, with the loader of its kind.
 fn kind_of(path: &str) -> (&'static str, Load) {
     let [(rails, rail), (cameras, camera), (turntables, turntable)] = KINDS;
-    if path.starts_with("camera.") || path.starts_with("lens.") {
+    if path == "offered_exposures_s" || path.starts_with("camera.") || path.starts_with("lens.") {
         let flash = shipped_text(cameras, "dslr-with-flash").expect("shipped");
         (flash, camera)
     } else if path.starts_with("turntable.") {
@@ -186,6 +191,7 @@ fn out_of_range_field_reports_value_and_range() {
     const SECONDS: &str = "must be a number of seconds that is not negative";
     const AT_LEAST_MIN: &str = "must be a number of at least min_f_number";
     const FINITE: &str = "must be a finite angle";
+    const LIST: &str = "must list at least one exposure time, all positive and in ascending order";
     // The smallest positive and negative numbers of an `f64`.
     const TINY: &str = "5e-324";
     const BELOW_ZERO: &str = "-5e-324";
@@ -216,7 +222,33 @@ fn out_of_range_field_reports_value_and_range() {
             FINITE,
         ),
         not_negative("camera.shutter_lag_s", SECONDS),
-        not_negative("camera.exposure_s", SECONDS),
+        (
+            "camera.exposure_s",
+            "0.01",
+            &[BELOW_ZERO, "inf", "nan"],
+            SECONDS,
+        ),
+        // The shipped list holds neither.
+        (
+            "camera.exposure_s",
+            "0.01",
+            &["0.0", "0.003"],
+            "must be one of the offered exposure times",
+        ),
+        // 0.005 is the shipped exposure time.
+        (
+            "offered_exposures_s",
+            "[0.005]",
+            &[
+                "[]",
+                "[0.0, 0.005]",
+                "[-0.005, 0.005]",
+                "[0.01, 0.005]",
+                "[nan, 0.005]",
+                "[0.005, inf]",
+            ],
+            LIST,
+        ),
         not_negative("camera.flash_recycle_s", SECONDS),
         (
             "camera.buffer_shots",
@@ -368,4 +400,20 @@ fn malformed_and_inconsistent_profiles_are_refused() {
     // One microstep of travel is enough.
     let (text, load) = kind_of("rail.high_stop_nm");
     load("mine", &with(text, "high_stop_nm", "625")).expect("one microstep");
+}
+
+#[test]
+fn a_profile_may_carry_its_own_exposure_list() {
+    let (text, load) = kind_of("offered_exposures_s");
+    let own = with(text, "offered_exposures_s", "[0.005, 1, 2.5]");
+    let profile = CameraProfile::from_toml("mine", &own).expect("a list");
+    assert_eq!(profile.offered_exposures_s, Some(vec![0.005, 1.0, 2.5]));
+
+    let message = load("mine", &with(text, "offered_exposures_s", "\"fast\""))
+        .expect_err("no list")
+        .to_string();
+    let line = format!("line {}", line_of(text, "offered_exposures_s"));
+    for part in ["invalid", "at the top level", &line] {
+        assert!(message.contains(part), "{message}");
+    }
 }

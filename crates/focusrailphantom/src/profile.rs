@@ -6,11 +6,12 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::camera::CameraParams;
+use crate::camera::{CameraParams, exposure_list};
 use crate::image::{Optics, PhotoError};
 use crate::rail::RailParams;
 use crate::turntable::TurntableParams;
@@ -71,6 +72,11 @@ pub struct RailProfile {
 pub struct CameraProfile {
     /// What kind of camera this stands for.
     pub description: String,
+    /// The exposure times the camera offers, in seconds and ascending order,
+    /// for [`Camera::offer_exposures`](crate::camera::Camera::offer_exposures);
+    /// `camera.exposure_s` is one of them. Without the key a camera offers that
+    /// one time.
+    pub offered_exposures_s: Option<Vec<f64>>,
     pub camera: CameraParams,
     pub lens: Optics,
 }
@@ -143,6 +149,18 @@ impl CameraProfile {
         if let Err(error) = parsed.camera.validate() {
             let path = format!("camera.{}", error.field);
             return Err(invalid(profile, text, &path, error.reason));
+        }
+        if let Some(times_s) = &parsed.offered_exposures_s {
+            let exposure = Duration::try_from_secs_f64(parsed.camera.exposure_s)
+                .expect("a validated camera has an exposure time");
+            if let Err(error) = exposure_list(times_s, exposure) {
+                // The list is a key of its own, the exposure one of the camera.
+                let path = match error.field {
+                    "exposure_s" => "camera.exposure_s",
+                    list => list,
+                };
+                return Err(invalid(profile, text, path, error.reason));
+            }
         }
         if let Err(error) = parsed.lens.validate() {
             let PhotoError::Optics { field, reason, .. } = error else {
