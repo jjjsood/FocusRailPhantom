@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::clock::{RealClock, VirtualClock};
+use crate::clock::{HeldClock, RealClock, VirtualClock};
 
 /// 1 mm/s, 2 mm/s², 10 nm microsteps, travel from -1 µm to 100 mm.
 fn params() -> RailParams {
@@ -25,34 +25,6 @@ fn rail(params: RailParams) -> (Rail<VirtualClock>, Arc<VirtualClock>) {
     let clock = Arc::new(VirtualClock::new());
     let rail = Rail::new(params, clock.clone()).expect("valid parameters");
     (rail, clock)
-}
-
-/// Time that stands where the test puts it, so that a move stays under way while
-/// the test looks at it.
-#[derive(Default)]
-struct HeldClock(Mutex<Duration>);
-
-impl HeldClock {
-    fn set(&self, seconds: f64) {
-        *self.0.lock().unwrap() = Duration::from_secs_f64(seconds);
-    }
-}
-
-impl Clock for HeldClock {
-    fn now(&self) -> Duration {
-        *self.0.lock().unwrap()
-    }
-
-    fn wait_until<'a, T>(
-        &self,
-        guard: MutexGuard<'a, T>,
-        wake: &Condvar,
-        _deadline: Duration,
-    ) -> MutexGuard<'a, T> {
-        wake.wait_timeout(guard, Duration::from_millis(1))
-            .unwrap()
-            .0
-    }
 }
 
 /// A rail on a [`HeldClock`] with a move under way, its clock and the move.

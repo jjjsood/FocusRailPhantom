@@ -270,6 +270,7 @@ impl Run {
                 f_number: device.f_number,
                 shake_nm,
                 shake_direction_rad: device.rail.shake_direction_rad,
+                focus_drifted: capture.focus_drifted,
             },
         )?;
         let file = format!("shot_{shot:04}.png");

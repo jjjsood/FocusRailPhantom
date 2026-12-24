@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-only
+description = "A light, fast turntable for small subjects: fine steps, quick starts, no slack."
+
+[turntable]
+step_udeg = 1_250
+top_speed_udeg_per_s = 180_000_000.0
+acceleration_udeg_per_s2 = 1_800_000_000.0
+backlash_udeg = 0
+low_limit_udeg = -90_000_000
+high_limit_udeg = 270_000_000

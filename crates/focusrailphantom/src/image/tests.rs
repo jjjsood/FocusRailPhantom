@@ -58,6 +58,7 @@ fn settled(offset_nm: i64, f_number: f64) -> Shot {
         f_number,
         shake_nm: 0.0,
         shake_direction_rad: 0.0,
+        focus_drifted: false,
     }
 }
 
@@ -264,6 +265,67 @@ fn sharp_plane_follows_rail() {
             );
         }
     }
+}
+
+#[test]
+fn focus_drift_leaves_no_region_sharp() {
+    let scene = two_planes();
+    let (min_nm, max_nm) = scene.travel_nm();
+    // Of windows side by side across the picture.
+    let sharpest = |photo: &Photo| {
+        (0..photo.width - 1)
+            .step_by(20)
+            .map(|x| contrast(photo, x..(x + 20).min(photo.width - 1)))
+            .fold(0.0, f32::max)
+    };
+    for offset in [min_nm, min_nm / 2, 0, max_nm / 2, max_nm] {
+        // The narrowest aperture, which blurs least.
+        let shot = settled(offset, OPTICS.max_f_number);
+        let sharp = photo(&scene, shot);
+        let drifted = photo(
+            &scene,
+            Shot {
+                focus_drifted: true,
+                ..shot
+            },
+        );
+        assert_eq!(
+            (drifted.width, drifted.height, drifted.rgb.len()),
+            (sharp.width, sharp.height, sharp.rgb.len())
+        );
+        let (left, best) = (sharpest(&drifted), sharpest(&sharp));
+        assert!(
+            left < best / 10.0,
+            "at {offset} nm: {left} drifted, {best} undrifted"
+        );
+    }
+}
+
+#[test]
+fn focus_drift_changes_only_the_blur() {
+    // Through a pinhole every blur stays under a pixel, so anything else that
+    // differed between the two photos would show.
+    let pinhole = Optics {
+        min_f_number: 1e6,
+        max_f_number: 1e6,
+    };
+    let scene = two_planes();
+    // Off the reference position, with a smear above half a pixel.
+    let shot = Shot {
+        shake_nm: 60_000.0,
+        shake_direction_rad: 0.7,
+        ..settled(3_000_000, 1e6)
+    };
+    let take = |focus_drifted| {
+        let shot = Shot {
+            focus_drifted,
+            ..shot
+        };
+        scene
+            .photo(&pinhole, &shot)
+            .expect("a shot inside the range")
+    };
+    assert_eq!(bits(&take(true)), bits(&take(false)));
 }
 
 #[test]

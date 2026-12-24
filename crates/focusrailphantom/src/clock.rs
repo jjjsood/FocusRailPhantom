@@ -96,3 +96,34 @@ impl Clock for VirtualClock {
         guard
     }
 }
+
+/// Time that stands where the test puts it, so that a move stays under way while
+/// the test looks at it.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct HeldClock(Mutex<Duration>);
+
+#[cfg(test)]
+impl HeldClock {
+    pub(crate) fn set(&self, seconds: f64) {
+        *self.0.lock().unwrap() = Duration::from_secs_f64(seconds);
+    }
+}
+
+#[cfg(test)]
+impl Clock for HeldClock {
+    fn now(&self) -> Duration {
+        *self.0.lock().unwrap()
+    }
+
+    fn wait_until<'a, T>(
+        &self,
+        guard: MutexGuard<'a, T>,
+        wake: &Condvar,
+        _deadline: Duration,
+    ) -> MutexGuard<'a, T> {
+        wake.wait_timeout(guard, Duration::from_millis(1))
+            .unwrap()
+            .0
+    }
+}

@@ -7,12 +7,13 @@
   <img alt="Platforms: Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-ea7b40?style=for-the-badge">
 </p>
 
-A simulated macro focus rail and camera, a device of its own: a program that
-shoots focus stacks can be tried and tested against it without any hardware. It
-imitates no real device.
+A simulated macro focus rail, turntable and camera, a device of its own: a
+program that shoots focus stacks can be tried and tested against it without any
+hardware. It imitates no real device.
 
 It runs a stack by itself and writes the photos, or it serves the rail and the
-camera on a local port for another program to drive.
+camera on a local port for another program to drive. The turntable is part of
+the Rust library only.
 
 ![Three shots of one stack: the focus moves from the front of the beetle to the back](docs/images/stack-frames.jpg)
 
@@ -186,14 +187,28 @@ refused. The other events (end stops, a full card, faults) are listed under
 The `focusrailphantom` crate gives a program the same parts to drive itself:
 
 - `rail::Rail` moves, homes, stops and loses power.
-- `camera::Camera` fires, or says why it took no shot; it never waits.
+- `turntable::Turntable` does the same for a table that turns, with angles in
+  whole microdegrees.
+- `camera::Camera` fires, or says why it took no shot; it never waits. It
+  lists its exposure times with `offered_exposures` and takes one of them with
+  `set_exposure`, from the next shot on. `offer_exposures` hands it a list, such
+  as a profile's `offered_exposures_s`; without one it offers its `exposure_s`
+  only. With `set_focus_drift` its focus drifts from a chosen shot on: it says
+  so in `Capture::focus_drifted`, to be passed on in
+  `image::Shot::focus_drifted`, and the shipped scene's photo then has no sharp
+  part.
 - `image::Scene` renders the photo for a rail offset, lens and aperture.
-- `profile::RailProfile` and `profile::CameraProfile` load shipped or TOML
-  profiles.
+- `profile::RailProfile`, `profile::CameraProfile` and
+  `profile::TurntableProfile` load shipped or TOML profiles. The shipped
+  turntable profile lies in
+  [`crates/focusrailphantom/profiles/turntable/`](crates/focusrailphantom/profiles/turntable/).
+  A camera profile may list its exposure times in seconds, in ascending order,
+  in the top-level key `offered_exposures_s`; `exposure_s` must be one of them.
 - `clock::RealClock` runs the devices in real time; `clock::VirtualClock` lets
   time pass only when waited for or advanced.
 
-`Rail` and `Camera` take faults with `set_fault` and `clear_fault`.
+`Rail`, `Camera` and `Turntable` take faults with `set_fault` and `clear_fault`;
+a turntable takes the same faults as a rail.
 The shipped scene is compiled into the library: `Scene::shipped` reads no file,
 and a program that uses it grows by about 5.5 MB. The scene's licence and
 credits are in `LICENSE` and `ATTRIBUTION.txt` of

@@ -6,7 +6,9 @@ use super::*;
 fn shipped_profile_names_load_and_unknown_name_lists_them() {
     let rails = RailProfile::names();
     let cameras = CameraProfile::names();
+    let turntables = TurntableProfile::names();
     assert!(rails.len() >= 3 && cameras.len() >= 3);
+    assert_eq!(turntables, ["full-turn"]);
     for name in &rails {
         let profile = RailProfile::shipped(name).expect(name);
         assert!(!profile.description.is_empty(), "{name}");
@@ -15,10 +17,15 @@ fn shipped_profile_names_load_and_unknown_name_lists_them() {
         let profile = CameraProfile::shipped(name).expect(name);
         assert!(!profile.description.is_empty(), "{name}");
     }
+    for name in &turntables {
+        let profile = TurntableProfile::shipped(name).expect(name);
+        assert!(!profile.description.is_empty(), "{name}");
+    }
 
     let unknown = [
         (RailProfile::shipped("no-such").map(drop), rails),
         (CameraProfile::shipped("no-such").map(drop), cameras),
+        (TurntableProfile::shipped("no-such").map(drop), turntables),
     ];
     for (result, names) in unknown {
         let error = result.expect_err("an unknown name");
@@ -54,10 +61,22 @@ fn profile_from_file_matches_shipped_and_unreadable_path_is_named() {
         assert_eq!(CameraProfile::from_toml("mine", text).expect(name), shipped);
     }
 
+    for (name, text) in TURNTABLES {
+        let path = dir.join(format!("turntable-{name}.toml"));
+        fs::write(&path, text).expect("write a profile");
+        let shipped = TurntableProfile::shipped(name).expect(name);
+        assert_eq!(TurntableProfile::from_file(&path).expect(name), shipped);
+        assert_eq!(
+            TurntableProfile::from_toml("mine", text).expect(name),
+            shipped
+        );
+    }
+
     let missing = dir.join("missing.toml");
     let unread = [
         RailProfile::from_file(&missing).map(drop),
         CameraProfile::from_file(&missing).map(drop),
+        TurntableProfile::from_file(&missing).map(drop),
     ];
     for result in unread {
         let error = result.expect_err("no such file");
@@ -78,12 +97,15 @@ fn profile_from_file_matches_shipped_and_unreadable_path_is_named() {
 type Load = fn(&str, &str) -> Result<(), ProfileError>;
 
 /// Each kind of profile: its shipped texts and how it loads one.
-const KINDS: [(&[(&str, &str)], Load); 2] = [
+const KINDS: [(&[(&str, &str)], Load); 3] = [
     (&RAILS, |profile, text| {
         RailProfile::from_toml(profile, text).map(drop)
     }),
     (&CAMERAS, |profile, text| {
         CameraProfile::from_toml(profile, text).map(drop)
+    }),
+    (&TURNTABLES, |profile, text| {
+        TurntableProfile::from_toml(profile, text).map(drop)
     }),
 ];
 
@@ -108,6 +130,11 @@ fn missing_field_is_named_for_every_field() {
                     .filter(|&(i, _)| i != number)
                     .map(|(_, line)| format!("{line}\n"))
                     .collect();
+                if key == "offered_exposures_s" {
+                    let profile = CameraProfile::from_toml(name, &cut).expect("no list");
+                    assert_eq!(profile.offered_exposures_s, None, "{name}");
+                    continue;
+                }
                 if key == "flash_recycle_s" {
                     let profile = CameraProfile::from_toml(name, &cut).expect("no flash");
                     assert_eq!(profile.camera.flash_recycle_s, None, "{name}");
@@ -146,10 +173,12 @@ fn with(text: &str, key: &str, value: &str) -> String {
 
 /// A shipped text that has the field at `path`, with the loader of its kind.
 fn kind_of(path: &str) -> (&'static str, Load) {
-    let [(rails, rail), (cameras, camera)] = KINDS;
-    if path.starts_with("camera.") || path.starts_with("lens.") {
+    let [(rails, rail), (cameras, camera), (turntables, turntable)] = KINDS;
+    if path == "offered_exposures_s" || path.starts_with("camera.") || path.starts_with("lens.") {
         let flash = shipped_text(cameras, "dslr-with-flash").expect("shipped");
         (flash, camera)
+    } else if path.starts_with("turntable.") {
+        (turntables[0].1, turntable)
     } else {
         (rails[0].1, rail)
     }
@@ -162,6 +191,7 @@ fn out_of_range_field_reports_value_and_range() {
     const SECONDS: &str = "must be a number of seconds that is not negative";
     const AT_LEAST_MIN: &str = "must be a number of at least min_f_number";
     const FINITE: &str = "must be a finite angle";
+    const LIST: &str = "must list at least one exposure time, all positive and in ascending order";
     // The smallest positive and negative numbers of an `f64`.
     const TINY: &str = "5e-324";
     const BELOW_ZERO: &str = "-5e-324";
@@ -173,7 +203,7 @@ fn out_of_range_field_reports_value_and_range() {
         &'static str,
     );
     const fn positive(path: &'static str) -> Bound {
-        (path, TINY, &["0.0", "inf", "nan"], POSITIVE)
+        (path, TINY, &["0.0", BELOW_ZERO, "inf", "nan"], POSITIVE)
     }
     const fn not_negative(path: &'static str, reason: &'static str) -> Bound {
         (path, "0.0", &[BELOW_ZERO, "inf", "nan"], reason)
@@ -192,7 +222,33 @@ fn out_of_range_field_reports_value_and_range() {
             FINITE,
         ),
         not_negative("camera.shutter_lag_s", SECONDS),
-        not_negative("camera.exposure_s", SECONDS),
+        (
+            "camera.exposure_s",
+            "0.01",
+            &[BELOW_ZERO, "inf", "nan"],
+            SECONDS,
+        ),
+        // The shipped list holds neither.
+        (
+            "camera.exposure_s",
+            "0.01",
+            &["0.0", "0.003"],
+            "must be one of the offered exposure times",
+        ),
+        // 0.005 is the shipped exposure time.
+        (
+            "offered_exposures_s",
+            "[0.005]",
+            &[
+                "[]",
+                "[0.0, 0.005]",
+                "[-0.005, 0.005]",
+                "[0.01, 0.005]",
+                "[nan, 0.005]",
+                "[0.005, inf]",
+            ],
+            LIST,
+        ),
         not_negative("camera.flash_recycle_s", SECONDS),
         (
             "camera.buffer_shots",
@@ -210,6 +266,35 @@ fn out_of_range_field_reports_value_and_range() {
         positive("lens.min_f_number"),
         // 2.8 equals this profile's min_f_number: the bound is inclusive.
         ("lens.max_f_number", "2.8", &["inf", "nan"], AT_LEAST_MIN),
+        ("turntable.step_udeg", "1", &["0", "-1"], POSITIVE),
+        positive("turntable.top_speed_udeg_per_s"),
+        positive("turntable.acceleration_udeg_per_s2"),
+        (
+            "turntable.backlash_udeg",
+            "0",
+            &["-1"],
+            "must not be negative",
+        ),
+        // The shipped limits are -90° and 270°, the microstep 1250 µdeg.
+        (
+            "turntable.low_limit_udeg",
+            "269998750",
+            &["270000000"],
+            "must be below the high limit",
+        ),
+        (
+            "turntable.high_limit_udeg",
+            "-89998750",
+            &["-89998751"],
+            "must be at least one microstep above the low limit",
+        ),
+        // Up to here the travel from -90° fits an `i64`.
+        (
+            "turntable.high_limit_udeg",
+            "9223372036764775807",
+            &["9223372036764775808"],
+            "plus the backlash, and the travel up to there, must fit in 64 bits",
+        ),
     ];
     for (path, loads, refused, reason) in bounds {
         let (text, load) = kind_of(path);
@@ -268,6 +353,12 @@ fn malformed_and_inconsistent_profiles_are_refused() {
         ("rail.top_speed_nm_per_s", "\"fast\""),
         ("camera.buffer_shots", "-1"),
         ("lens.min_f_number", "\"wide\""),
+        ("turntable.step_udeg", "1.5"),
+        ("turntable.top_speed_udeg_per_s", "\"fast\""),
+        ("turntable.acceleration_udeg_per_s2", "\"fast\""),
+        ("turntable.backlash_udeg", "1.5"),
+        ("turntable.low_limit_udeg", "1.5"),
+        ("turntable.high_limit_udeg", "1.5"),
     ] {
         let (text, load) = kind_of(path);
         let (section, key) = path.split_once('.').expect("a section and a key");
@@ -309,4 +400,20 @@ fn malformed_and_inconsistent_profiles_are_refused() {
     // One microstep of travel is enough.
     let (text, load) = kind_of("rail.high_stop_nm");
     load("mine", &with(text, "high_stop_nm", "625")).expect("one microstep");
+}
+
+#[test]
+fn a_profile_may_carry_its_own_exposure_list() {
+    let (text, load) = kind_of("offered_exposures_s");
+    let own = with(text, "offered_exposures_s", "[0.005, 1, 2.5]");
+    let profile = CameraProfile::from_toml("mine", &own).expect("a list");
+    assert_eq!(profile.offered_exposures_s, Some(vec![0.005, 1.0, 2.5]));
+
+    let message = load("mine", &with(text, "offered_exposures_s", "\"fast\""))
+        .expect_err("no list")
+        .to_string();
+    let line = format!("line {}", line_of(text, "offered_exposures_s"));
+    for part in ["invalid", "at the top level", &line] {
+        assert!(message.contains(part), "{message}");
+    }
 }

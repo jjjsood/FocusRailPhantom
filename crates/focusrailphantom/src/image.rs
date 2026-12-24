@@ -70,6 +70,12 @@ pub struct Shot {
     /// The direction of the shake in the picture, from +x (right) towards +y
     /// (down).
     pub shake_direction_rad: f64,
+    /// The focus has drifted: the lens is sharp at half the scene's focus
+    /// distance, with optics, framing and shake as without. A scene whose
+    /// surfaces all stay well beyond that distance, as the shipped one does,
+    /// then has no sharp part. A camera reports the drift in
+    /// [`Capture::focus_drifted`](crate::camera::Capture::focus_drifted).
+    pub focus_drifted: bool,
 }
 
 impl Shot {
@@ -374,10 +380,11 @@ impl Scene {
 
     /// The photo of `shot` through a lens of `optics`, at the scene's
     /// resolution; the same arguments give the same pixels. The sharp plane
-    /// stays between the nearest and the farthest surface. A shake smears the
-    /// defocused photo along a line as long as the shake at the magnification
-    /// `F / s`; half a pixel or less changes nothing. Blur reaching past the
-    /// scene's picture repeats its edge pixels.
+    /// stays between the nearest and the farthest surface, unless the focus has
+    /// [drifted](Shot::focus_drifted). A shake smears the defocused photo along
+    /// a line as long as the shake at the magnification `F / s`; half a pixel
+    /// or less changes nothing. Blur reaching past the scene's picture repeats
+    /// its edge pixels.
     pub fn photo(&self, optics: &Optics, shot: &Shot) -> Result<Photo, PhotoError> {
         optics.validate()?;
         let Shot {
@@ -385,6 +392,7 @@ impl Scene {
             f_number,
             shake_nm,
             shake_direction_rad,
+            focus_drifted,
         } = *shot;
         let (min_nm, max_nm) = self.travel_nm;
         if !(min_nm..=max_nm).contains(&offset_nm) {
@@ -418,9 +426,16 @@ impl Scene {
         let px_per_mm = self.width.max(self.height) as f64 / self.sensor_width_mm;
         let magnification = self.focal_mm / (1000.0 * self.focus_m);
         let working_f_number = f_number * (1.0 + magnification);
+        // Drift moves the sharp plane alone: framing, shake and the working
+        // f-number stay those of the set focus distance.
+        let sharp_m = if focus_drifted {
+            self.focus_m / 2.0
+        } else {
+            self.focus_m
+        };
         let view = defocus::View {
             offset_mm: (offset_nm as f64 * 1e-6) as f32,
-            focus_mm: (self.focus_m * 1e3) as f32,
+            focus_mm: (sharp_m * 1e3) as f32,
             blur_px_mm: (self.focal_mm * self.focal_mm / working_f_number * px_per_mm) as f32,
         };
         let rgb = defocus::render(

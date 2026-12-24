@@ -51,6 +51,7 @@ fn shot_timing_follows_lag_exposure_and_write() {
                 exposure_start: ms(3_000 + lag),
                 exposure_end: ms(3_000 + lag + exposure),
                 on_card: ms(3_000 + lag + exposure + write),
+                focus_drifted: false,
             }),
             "lag {lag}, exposure {exposure}, write {write}"
         );
@@ -656,4 +657,227 @@ fn battery_and_card_are_set_on_a_running_camera() {
     assert!(!camera.has_fault(CameraFault::NoAnswer));
     assert_eq!(camera.fire(), Err(FireError::Misfire));
     assert!(!camera.has_fault(CameraFault::Misfire));
+}
+
+/// Fires as soon as the camera lets it.
+fn fire_when_ready(camera: &Camera<VirtualClock>, clock: &VirtualClock) -> Capture {
+    loop {
+        match camera.fire() {
+            Ok(shot) => return shot,
+            Err(FireError::NotReady { until, .. }) => advance_to(clock, until),
+            Err(refused) => panic!("{refused:?}"),
+        }
+    }
+}
+
+fn exposed_for(shot: Capture) -> Duration {
+    shot.exposure_end - shot.exposure_start
+}
+
+#[test]
+fn every_listed_exposure_is_the_next_shots_exposure() {
+    // A flash and a one-shot buffer behind a slow card.
+    let (camera, clock) = camera(CameraParams {
+        flash_recycle_s: Some(0.5),
+        buffer_shots: 1,
+        ..params()
+    });
+    camera.offer_exposures(&[0.001, 0.1, 2.0]).expect("a list");
+    let offered = [ms(1), ms(100), ms(2_000)];
+    assert_eq!(camera.offered_exposures(), offered);
+    // Offering a list keeps the current time.
+    assert_eq!(exposed_for(fire_when_ready(&camera, &clock)), ms(100));
+    for time in [ms(2_000), ms(1), ms(100)] {
+        assert_eq!(camera.set_exposure(time), Ok(()), "{time:?}");
+        for _ in 0..2 {
+            assert_eq!(exposed_for(fire_when_ready(&camera, &clock)), time);
+        }
+    }
+}
+
+#[test]
+fn an_exposure_not_offered_is_refused_and_changes_nothing() {
+    let (camera, clock) = camera(params());
+    camera.offer_exposures(&[0.1, 2.0]).expect("a list");
+    camera.set_exposure(ms(2_000)).expect("offered");
+    let next_to_it = ms(100) + Duration::from_nanos(1);
+    for time in [Duration::ZERO, next_to_it, ms(3_000), Duration::MAX] {
+        let refused = ExposureNotOffered { time };
+        assert_eq!(camera.set_exposure(time), Err(refused), "{time:?}");
+        assert_eq!(
+            refused.to_string(),
+            format!("the camera offers no exposure time of {time:?}")
+        );
+    }
+    assert_eq!(camera.offered_exposures(), [ms(100), ms(2_000)]);
+    assert_eq!(exposed_for(fire_when_ready(&camera, &clock)), ms(2_000));
+}
+
+#[test]
+fn an_exposure_set_during_a_running_exposure_leaves_its_end() {
+    for (running, next) in [(ms(100), ms(2_000)), (ms(2_000), ms(100))] {
+        let (camera, clock) = camera(params());
+        camera.offer_exposures(&[0.1, 2.0]).expect("a list");
+        camera.set_exposure(running).expect("offered");
+        let end = camera.fire().expect("a new camera is ready").exposure_end;
+        advance_to(&clock, ms(60));
+        camera.set_exposure(next).expect("offered");
+        assert_eq!(camera.status().ready, Some((end, Wait::Exposing)));
+        assert_eq!(camera.fire(), not_ready(end, Wait::Exposing));
+        advance_to(&clock, end);
+        let shot = camera.fire().expect("ready when the exposure ends");
+        assert_eq!(exposed_for(shot), next);
+    }
+}
+
+#[test]
+fn setting_an_exposure_neither_wakes_the_camera_nor_counts_as_activity() {
+    let drowsy = CameraParams {
+        sleep_after_s: 1.0,
+        ..params()
+    };
+    let (camera, clock) = camera(drowsy);
+    camera.offer_exposures(&[0.1, 0.2]).expect("a list");
+    advance_to(&clock, ms(900));
+    camera.set_exposure(ms(200)).expect("offered");
+    advance_to(&clock, ms(1_001));
+    assert!(camera.status().asleep);
+    camera.set_exposure(ms(100)).expect("offered");
+    assert!(camera.status().asleep);
+    assert_eq!(camera.fire(), not_ready(ms(1_501), Wait::Asleep));
+
+    // Nothing that stops a shot stops a set.
+    camera.set_fault(CameraFault::NoAnswer);
+    camera.set_battery(0.0);
+    camera.set_card_free(0);
+    assert_eq!(camera.set_exposure(ms(200)), Ok(()));
+    camera.clear_fault(CameraFault::NoAnswer);
+    camera.set_battery(100.0);
+    camera.set_card_free(1);
+    assert_eq!(exposed_for(fire_when_ready(&camera, &clock)), ms(200));
+}
+
+#[test]
+fn a_camera_without_an_exposure_list_offers_only_its_start_time() {
+    let (camera, clock) = camera(params());
+    assert_eq!(camera.offered_exposures(), [ms(100)]);
+    assert_eq!(camera.set_exposure(ms(100)), Ok(()));
+    let time = ms(200);
+    assert_eq!(camera.set_exposure(time), Err(ExposureNotOffered { time }));
+    assert_eq!(exposed_for(fire_when_ready(&camera, &clock)), ms(100));
+}
+
+#[test]
+fn an_exposure_list_no_camera_can_offer_is_refused() {
+    const LIST: ParamError = ParamError {
+        field: "offered_exposures_s",
+        reason: "must list at least one exposure time, all positive and in ascending order",
+    };
+    const CURRENT: ParamError = ParamError {
+        field: "exposure_s",
+        reason: "must be one of the offered exposure times",
+    };
+    let (camera, _) = camera(params());
+    camera.offer_exposures(&[0.1, 0.5]).expect("a list");
+    let refusals: [(&[f64], ParamError); 12] = [
+        (&[], LIST),
+        (&[0.0, 0.1], LIST),
+        (&[-1.0, 0.1], LIST),
+        (&[f64::NAN, 0.1], LIST),
+        (&[0.1, f64::INFINITY], LIST),
+        // Rounds to no time at all.
+        (&[1e-10, 0.1], LIST),
+        // No `Duration` holds it.
+        (&[0.1, 1e30], LIST),
+        // Two times that round to one.
+        (&[0.1, 0.1 + 1e-12], LIST),
+        (&[0.2, 0.1], LIST),
+        (&[0.1, 0.1], LIST),
+        (&[0.2, 0.3], CURRENT),
+        (&[0.05], CURRENT),
+    ];
+    for (list, error) in refusals {
+        assert_eq!(camera.offer_exposures(list), Err(error), "{list:?}");
+        assert_eq!(camera.offered_exposures(), [ms(100), ms(500)], "{list:?}");
+    }
+    // The current time is the one set last, not the one the camera started with.
+    camera.set_exposure(ms(500)).expect("offered");
+    assert_eq!(camera.offer_exposures(&[0.1]), Err(CURRENT));
+    assert_eq!(camera.offer_exposures(&[0.5]), Ok(()));
+    assert_eq!(camera.offered_exposures(), [ms(500)]);
+}
+
+#[test]
+fn the_longest_exposure_does_not_overflow() {
+    // The largest `f64` below 2^64, more seconds than are left after the lag.
+    let longest = f64::from_bits(2f64.powi(64).to_bits() - 1);
+    let (camera, clock) = camera(CameraParams {
+        shutter_lag_s: 4_000.0,
+        ..params()
+    });
+    camera.offer_exposures(&[0.1, longest]).expect("a list");
+    let time = Duration::from_secs_f64(longest);
+    assert_eq!(camera.set_exposure(time), Ok(()));
+    let shot = camera.fire().expect("a new camera is ready");
+    assert_eq!(shot.exposure_end, Duration::MAX);
+    assert_eq!(shot.on_card, Duration::MAX);
+    clock.advance(ms(1));
+    assert_eq!(camera.fire(), not_ready(Duration::MAX, Wait::Exposing));
+    assert_eq!(camera.status().ready, Some((Duration::MAX, Wait::Exposing)));
+}
+
+/// Whether each of `shots` shots, taken in turn, reports a drifted focus.
+fn drifted(camera: &Camera<VirtualClock>, clock: &VirtualClock, shots: usize) -> Vec<bool> {
+    (0..shots)
+        .map(|_| fire_when_ready(camera, clock).focus_drifted)
+        .collect()
+}
+
+#[test]
+fn focus_drift_starts_at_the_chosen_shot() {
+    for (from, expected) in [
+        (None, [false; 4]),
+        (Some(0), [false; 4]),
+        (Some(1), [true; 4]),
+        (Some(3), [false, false, true, true]),
+    ] {
+        let (camera, clock) = camera(params());
+        if let Some(shot) = from {
+            camera.set_focus_drift(shot);
+        }
+        assert_eq!(drifted(&camera, &clock, 4), expected, "from {from:?}");
+    }
+
+    // Set on a camera that has shot already, the number still counts from its
+    // first shot.
+    let (camera, clock) = camera(params());
+    drifted(&camera, &clock, 3);
+    camera.set_focus_drift(5);
+    assert_eq!(drifted(&camera, &clock, 2), [false, true]);
+    camera.set_focus_drift(0);
+    assert_eq!(drifted(&camera, &clock, 1), [false]);
+}
+
+#[test]
+fn a_misfire_does_not_count_towards_focus_drift() {
+    let (camera, clock) = camera(params());
+    camera.set_focus_drift(2);
+    camera.set_fault(CameraFault::Misfire);
+    assert_eq!(camera.fire(), Err(FireError::Misfire));
+    assert_eq!(drifted(&camera, &clock, 2), [false, true]);
+}
+
+#[test]
+fn setting_focus_drift_neither_wakes_the_camera_nor_counts_as_activity() {
+    let (camera, clock) = camera(CameraParams {
+        sleep_after_s: 1.0,
+        ..params()
+    });
+    advance_to(&clock, ms(900));
+    camera.set_focus_drift(1);
+    advance_to(&clock, ms(1_001));
+    assert!(camera.status().asleep);
+    camera.set_focus_drift(2);
+    assert!(camera.status().asleep);
+    assert_eq!(camera.fire(), not_ready(ms(1_501), Wait::Asleep));
 }
