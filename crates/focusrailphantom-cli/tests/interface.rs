@@ -107,6 +107,7 @@ fn a_client_runs_a_short_stack() {
                 f_number: 5.6,
                 shake_nm: number(&fired["shake_nm"]),
                 shake_direction_rad: rail.shake_direction_rad,
+                focus_drifted: false,
             },
         )
         .expect("a photo");

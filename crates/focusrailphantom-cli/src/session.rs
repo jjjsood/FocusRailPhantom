@@ -327,6 +327,7 @@ impl Session {
                 capture.exposure_end - capture.exposure_start,
             ),
             shake_direction_rad: rail.shake_direction_rad,
+            focus_drifted: capture.focus_drifted,
         };
         shots.push(shot);
         Ok(Fired {

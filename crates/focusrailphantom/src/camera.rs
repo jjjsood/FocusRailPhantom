@@ -140,6 +140,9 @@ pub struct Capture {
     pub exposure_end: Duration,
     /// When the shot is fully written to the card.
     pub on_card: Duration,
+    /// The focus had drifted when the shot was taken, which its photo gets
+    /// from [`Shot::focus_drifted`](crate::image::Shot::focus_drifted).
+    pub focus_drifted: bool,
 }
 
 /// Why a camera is not ready yet.
@@ -258,6 +261,8 @@ struct State {
     taken: u64,
     /// The most shots `taken` can reach on the card.
     card_shots: u64,
+    /// The number `taken` reaches with the first drifted shot; 0 is never.
+    drift_from: u64,
     /// The charge left at `settled`.
     battery: f64,
     settled: Duration,
@@ -298,6 +303,7 @@ impl<C: Clock> Camera<C> {
             idle_since: now,
             taken: 0,
             card_shots: params.card_shots,
+            drift_from: 0,
             battery: params.battery_capacity,
             settled: now,
             misfire: false,
@@ -358,6 +364,7 @@ impl<C: Clock> Camera<C> {
             exposure_start: start,
             exposure_end: end,
             on_card,
+            focus_drifted: state.drift_from != 0 && state.taken >= state.drift_from,
         })
     }
 
@@ -380,6 +387,14 @@ impl<C: Clock> Camera<C> {
     /// capacity; below zero counts as empty.
     pub fn set_battery(&self, charge: f64) {
         self.settle().0.battery = charge.max(0.0);
+    }
+
+    /// From the camera's shot number `shot` on, counted from 1, the focus has
+    /// drifted; 0 is never. The count is of the shots taken since the camera
+    /// was made, a misfire not among them. It neither wakes the camera nor
+    /// counts as activity.
+    pub fn set_focus_drift(&self, shot: u64) {
+        self.lock().drift_from = shot;
     }
 
     /// Offers the exposure times `times_s`, in seconds and ascending order, in

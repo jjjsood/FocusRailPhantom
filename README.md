@@ -192,7 +192,10 @@ The `focusrailphantom` crate gives a program the same parts to drive itself:
   lists its exposure times with `offered_exposures` and takes one of them with
   `set_exposure`, from the next shot on. `offer_exposures` hands it a list, such
   as a profile's `offered_exposures_s`; without one it offers its `exposure_s`
-  only.
+  only. With `set_focus_drift` its focus drifts from a chosen shot on: it says
+  so in `Capture::focus_drifted`, to be passed on in
+  `image::Shot::focus_drifted`, and the shipped scene's photo then has no sharp
+  part.
 - `image::Scene` renders the photo for a rail offset, lens and aperture.
 - `profile::RailProfile`, `profile::CameraProfile` and
   `profile::TurntableProfile` load shipped or TOML profiles. The shipped

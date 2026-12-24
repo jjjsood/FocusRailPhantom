@@ -51,6 +51,7 @@ fn shot_timing_follows_lag_exposure_and_write() {
                 exposure_start: ms(3_000 + lag),
                 exposure_end: ms(3_000 + lag + exposure),
                 on_card: ms(3_000 + lag + exposure + write),
+                focus_drifted: false,
             }),
             "lag {lag}, exposure {exposure}, write {write}"
         );
@@ -823,4 +824,60 @@ fn the_longest_exposure_does_not_overflow() {
     clock.advance(ms(1));
     assert_eq!(camera.fire(), not_ready(Duration::MAX, Wait::Exposing));
     assert_eq!(camera.status().ready, Some((Duration::MAX, Wait::Exposing)));
+}
+
+/// Whether each of `shots` shots, taken in turn, reports a drifted focus.
+fn drifted(camera: &Camera<VirtualClock>, clock: &VirtualClock, shots: usize) -> Vec<bool> {
+    (0..shots)
+        .map(|_| fire_when_ready(camera, clock).focus_drifted)
+        .collect()
+}
+
+#[test]
+fn focus_drift_starts_at_the_chosen_shot() {
+    for (from, expected) in [
+        (None, [false; 4]),
+        (Some(0), [false; 4]),
+        (Some(1), [true; 4]),
+        (Some(3), [false, false, true, true]),
+    ] {
+        let (camera, clock) = camera(params());
+        if let Some(shot) = from {
+            camera.set_focus_drift(shot);
+        }
+        assert_eq!(drifted(&camera, &clock, 4), expected, "from {from:?}");
+    }
+
+    // Set on a camera that has shot already, the number still counts from its
+    // first shot.
+    let (camera, clock) = camera(params());
+    drifted(&camera, &clock, 3);
+    camera.set_focus_drift(5);
+    assert_eq!(drifted(&camera, &clock, 2), [false, true]);
+    camera.set_focus_drift(0);
+    assert_eq!(drifted(&camera, &clock, 1), [false]);
+}
+
+#[test]
+fn a_misfire_does_not_count_towards_focus_drift() {
+    let (camera, clock) = camera(params());
+    camera.set_focus_drift(2);
+    camera.set_fault(CameraFault::Misfire);
+    assert_eq!(camera.fire(), Err(FireError::Misfire));
+    assert_eq!(drifted(&camera, &clock, 2), [false, true]);
+}
+
+#[test]
+fn setting_focus_drift_neither_wakes_the_camera_nor_counts_as_activity() {
+    let (camera, clock) = camera(CameraParams {
+        sleep_after_s: 1.0,
+        ..params()
+    });
+    advance_to(&clock, ms(900));
+    camera.set_focus_drift(1);
+    advance_to(&clock, ms(1_001));
+    assert!(camera.status().asleep);
+    camera.set_focus_drift(2);
+    assert!(camera.status().asleep);
+    assert_eq!(camera.fire(), not_ready(ms(1_501), Wait::Asleep));
 }

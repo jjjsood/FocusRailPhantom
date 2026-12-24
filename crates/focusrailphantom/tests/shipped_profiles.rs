@@ -48,6 +48,7 @@ fn shipped_profiles_build_working_models() {
             f_number: profile.lens.min_f_number,
             shake_nm: rail.rail.settle_amplitude_nm,
             shake_direction_rad: rail.shake_direction_rad,
+            focus_drifted: capture.focus_drifted,
         };
         let photo = scene.photo(&profile.lens, &shot).expect(name);
         // The scene's resolution.
