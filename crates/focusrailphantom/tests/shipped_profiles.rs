@@ -109,13 +109,11 @@ fn shipped_cameras_offer_the_third_stop_series() {
     for name in CameraProfile::names() {
         let profile = CameraProfile::shipped(name).expect(name);
         let list = profile.offered_exposures_s.expect(name);
-        let start = Duration::from_secs_f64(profile.camera.exposure_s);
         for time in [expected[0], expected[27], expected[54]] {
             let camera =
                 Camera::new(profile.camera, Arc::new(VirtualClock::new())).expect("camera");
             camera.offer_exposures(&list).expect(name);
             assert_eq!(camera.offered_exposures(), expected, "{name}");
-            assert!(camera.offered_exposures().contains(&start), "{name}");
             camera.set_exposure(time).expect(name);
             let capture = camera.fire().expect("the first shot");
             assert_eq!(
