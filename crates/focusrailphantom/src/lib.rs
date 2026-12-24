@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! A simulated macro focus rail and camera.
+//! A simulated macro focus rail, camera and turntable.
 
 pub mod camera;
 pub mod clock;
 pub mod image;
 pub mod profile;
 pub mod rail;
+pub mod turntable;
 
 use std::error::Error;
 use std::fmt;

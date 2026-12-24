@@ -186,14 +186,19 @@ refused. The other events (end stops, a full card, faults) are listed under
 The `focusrailphantom` crate gives a program the same parts to drive itself:
 
 - `rail::Rail` moves, homes, stops and loses power.
+- `turntable::Turntable` does the same for a table that turns, with angles in
+  whole microdegrees.
 - `camera::Camera` fires, or says why it took no shot; it never waits.
 - `image::Scene` renders the photo for a rail offset, lens and aperture.
-- `profile::RailProfile` and `profile::CameraProfile` load shipped or TOML
-  profiles.
+- `profile::RailProfile`, `profile::CameraProfile` and
+  `profile::TurntableProfile` load shipped or TOML profiles. The shipped
+  turntable profile lies in
+  [`crates/focusrailphantom/profiles/turntable/`](crates/focusrailphantom/profiles/turntable/).
 - `clock::RealClock` runs the devices in real time; `clock::VirtualClock` lets
   time pass only when waited for or advanced.
 
-`Rail` and `Camera` take faults with `set_fault` and `clear_fault`.
+`Rail`, `Camera` and `Turntable` take faults with `set_fault` and `clear_fault`;
+a turntable takes the same faults as a rail.
 The shipped scene is compiled into the library: `Scene::shipped` reads no file,
 and a program that uses it grows by about 5.5 MB. The scene's licence and
 credits are in `LICENSE` and `ATTRIBUTION.txt` of

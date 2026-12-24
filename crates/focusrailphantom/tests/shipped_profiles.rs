@@ -7,8 +7,9 @@ use std::time::Duration;
 use focusrailphantom::camera::Camera;
 use focusrailphantom::clock::VirtualClock;
 use focusrailphantom::image::{Scene, Shot};
-use focusrailphantom::profile::{CameraProfile, RailProfile};
-use focusrailphantom::rail::Rail;
+use focusrailphantom::profile::{CameraProfile, RailProfile, TurntableProfile};
+use focusrailphantom::rail::{Rail, Side};
+use focusrailphantom::turntable::{Turntable, TurntableError};
 
 #[test]
 fn shipped_profiles_build_working_models() {
@@ -53,4 +54,32 @@ fn shipped_profiles_build_working_models() {
         assert_eq!((photo.width, photo.height), (960, 640), "{name}");
         assert_eq!(photo.rgb.len(), 960 * 640 * 3, "{name}");
     }
+}
+
+#[test]
+fn shipped_turntable_reaches_its_angles_and_stops_at_its_high_limit() {
+    const DEGREE: i64 = 1_000_000;
+    let params = TurntableProfile::shipped("full-turn")
+        .expect("shipped")
+        .turntable;
+    assert_eq!(params.top_speed_udeg_per_s, 180e6);
+    assert_eq!(DEGREE % params.step_udeg, 0);
+
+    let turntable = Turntable::new(params, Arc::new(VirtualClock::new())).expect("turntable");
+    assert_eq!(turntable.counted_position_udeg(), Some(-90 * DEGREE));
+    for degrees in [-90, 0, 180, -45, 270] {
+        let target = degrees * DEGREE;
+        assert_eq!(turntable.move_to(target), Ok(()), "{degrees}°");
+        assert_eq!(
+            turntable.counted_position_udeg(),
+            Some(target),
+            "{degrees}°"
+        );
+        assert_eq!(turntable.table_udeg(), target, "{degrees}°");
+    }
+    assert_eq!(
+        turntable.move_to(300 * DEGREE),
+        Err(TurntableError::Limit(Side::High))
+    );
+    assert_eq!(turntable.counted_position_udeg(), Some(270 * DEGREE));
 }

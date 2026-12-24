@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Rails and cameras described in TOML.
+//! Rails, cameras and turntables described in TOML.
 
 use std::error::Error;
 use std::fmt;
@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use crate::camera::CameraParams;
 use crate::image::{Optics, PhotoError};
 use crate::rail::RailParams;
+use crate::turntable::TurntableParams;
 
 #[cfg(test)]
 mod tests;
@@ -47,6 +48,11 @@ const CAMERAS: [(&str, &str); 3] = [
     ),
 ];
 
+const TURNTABLES: [(&str, &str); 1] = [(
+    "full-turn",
+    include_str!("../profiles/turntable/full-turn.toml"),
+)];
+
 /// A class of rail.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +73,15 @@ pub struct CameraProfile {
     pub description: String,
     pub camera: CameraParams,
     pub lens: Optics,
+}
+
+/// A class of turntable.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurntableProfile {
+    /// What kind of turntable this stands for.
+    pub description: String,
+    pub turntable: TurntableParams,
 }
 
 impl RailProfile {
@@ -134,6 +149,35 @@ impl CameraProfile {
                 unreachable!("validating optics refuses only the optics");
             };
             return Err(invalid(profile, text, &format!("lens.{field}"), reason));
+        }
+        Ok(parsed)
+    }
+}
+
+impl TurntableProfile {
+    /// The names [`shipped`](Self::shipped) knows.
+    pub fn names() -> Vec<&'static str> {
+        TURNTABLES.iter().map(|&(name, _)| name).collect()
+    }
+
+    /// The profile that comes with the library under `name`.
+    pub fn shipped(name: &str) -> Result<Self, ProfileError> {
+        Self::from_toml(name, shipped_text(&TURNTABLES, name)?)
+    }
+
+    /// The profile in the file at `path`.
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ProfileError> {
+        let path = path.as_ref();
+        Self::from_toml(&path.display().to_string(), &read(path)?)
+    }
+
+    /// The profile in `text`; errors call it `profile`.
+    pub fn from_toml(profile: &str, text: &str) -> Result<Self, ProfileError> {
+        let sections: [Section; 1] = [("turntable", rejects::<TurntableParams>)];
+        let parsed: Self = parse(profile, text, &sections)?;
+        if let Err(error) = parsed.turntable.validate() {
+            let path = format!("turntable.{}", error.field);
+            return Err(invalid(profile, text, &path, error.reason));
         }
         Ok(parsed)
     }
